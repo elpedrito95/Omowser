@@ -1,0 +1,29 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Depuración y binarios de Visual Studio / MSVC
+*.pdb
+*.ilk
+*.idb
+*.exp
+*.lib
+
+# Archivos locales de usuario y entorno
+.env
+.env.*
+*.local
+*.log
+
+# Editores e IDE
+.vscode/
+.idea/
+*.code-workspace
+*.swp
+*.swo
+*~
+
+# Sistema operativo (Windows / macOS)
+Thumbs.db
+Desktop.ini
+.DS_Store
