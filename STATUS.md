@@ -1,6 +1,6 @@
 # STATUS.md
 
-- **Etapa actual:** Etapa 3 completada; Etapa 4 pendiente.
+- **Etapa actual:** Etapa 3 completada (incluye normalización de URL y aislamiento de teclado del overlay `Ctrl+L`, probados por el usuario). Etapa 4 pendiente.
 - **Qué funciona:**
   - Ventana nativa de Windows sin menú, centrada y al 80 % de la pantalla.
   - Multi-pestaña con un único `WebContext` compartido: `Ctrl+T` (nueva), `Ctrl+W` (cerrar), `Ctrl+Tab` (siguiente) y `Ctrl+Shift+Tab` (anterior).
@@ -9,13 +9,18 @@
   - El WebView de cada pestaña se crea recién al activarla (lazy loading).
   - Al cerrar la última pestaña con `Ctrl+W` se cierra la aplicación.
   - `Ctrl+L`: overlay minimalista para URL o búsqueda en DuckDuckGo (`Enter` navega, `Escape` oculta).
+    - Aislamiento de teclado: mientras el overlay está abierto, las teclas se atienden en captura y no llegan a los handlers de la página (en DuckDuckGo, escribir una tecla en la página hace que su buscador robe el foco); además, si la página intenta enfocar otro elemento, el foco vuelve al overlay.
+    - Si ya empieza con `http://` o `https://`, navega tal cual.
+    - `localhost`, `127.x.x.x`, `0.0.0.0` y `[::1]` (con puerto y/o ruta opcionales) se abren por `http://`.
+    - Si no tiene espacios y contiene un punto (p. ej. `github.com`, `example.com/ruta`), antepone `https://` y navega.
+    - En cualquier otro caso (con espacios, sin punto y sin esquema) busca en DuckDuckGo.
   - `Alt+Left` (atrás), `Alt+Right` (adelante) y `Ctrl+R` (recargar).
   - Foco de teclado corregido: el WebView2 recibe las teclas sin necesidad de hacer clic.
 - **Estructura de `src/`:**
   - `main.rs`: event loop, cierre de ventana, resize y eventos de usuario.
   - `window.rs`: creación de la ventana nativa (tamaño, centrado, oculta hasta tener la primera pestaña).
-  - `tabs.rs`: pestañas, `WebContext` compartido, título, IPC de atajos y script inyectado (overlay + atajos).
+  - `tabs.rs`: pestañas, `WebContext` compartido, título, IPC de atajos y script inyectado (overlay + atajos + normalización de URL).
 - **Notas:**
   - Etapas 1 y 2 no tienen tag; los tags se crean a partir de `v0.3-etapa3`.
-  - Escribir un dominio sin esquema (por ejemplo `example.com`) sigue yendo a la búsqueda de DuckDuckGo, comportamiento heredado de la etapa 2.
+  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad.
 - **Próximo paso exacto:** Etapa 4 — hibernación automática: registrar el último uso de cada pestaña, destruir el `WebView` de las pestañas en segundo plano tras 5 minutos de inactividad conservando URL y título, y recrearlo al volver a seleccionarla.

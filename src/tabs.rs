@@ -404,18 +404,6 @@ const SCRIPT: &str = r##"
     input.autocomplete = "off";
     input.setAttribute("aria-label", "URL o búsqueda");
 
-    input.addEventListener("keydown", function (event) {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        event.stopPropagation();
-        go(input.value);
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        hide();
-      }
-    }, true);
-
     box.appendChild(icon);
     box.appendChild(input);
     shadow.appendChild(style);
@@ -459,6 +447,25 @@ const SCRIPT: &str = r##"
     input.blur();
   }
 
+  // localhost, 127.x.x.x, 0.0.0.0 y [::1] se abren por http.
+  const LOCAL_HOST =
+    /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?:[/?#]|$)/i;
+
+  // Devuelve la URL a navegar, o null si hay que buscar en DuckDuckGo.
+  function toUrl(value) {
+    if (/^https?:\/\//i.test(value)) {
+      return value;
+    }
+    if (LOCAL_HOST.test(value)) {
+      return "http://" + value;
+    }
+    // Sin espacios y con un punto: se asume dominio.
+    if (!/\s/.test(value) && value.includes(".")) {
+      return "https://" + value;
+    }
+    return null;
+  }
+
   function go(raw) {
     const value = raw.trim();
     if (!value) {
@@ -466,9 +473,7 @@ const SCRIPT: &str = r##"
       return;
     }
 
-    const target = /^https?:\/\//i.test(value)
-      ? value
-      : SEARCH_URL + encodeURIComponent(value);
+    const target = toUrl(value) || SEARCH_URL + encodeURIComponent(value);
 
     hide();
     window.location.href = target;
@@ -510,6 +515,14 @@ const SCRIPT: &str = r##"
     }
   }
 
+  function isOverlayEvent(event) {
+    return open && host !== null && event.composedPath().indexOf(host) !== -1;
+  }
+
+  // El teclado del overlay se atiende y se corta acá, en fase de captura y
+  // antes que cualquier handler de la página: desde fuera del shadow root el
+  // evento se ve con target = host (un div), y sitios como DuckDuckGo enfocan
+  // su propio buscador al detectar teclas "fuera" de un input.
   window.addEventListener("keydown", function (event) {
     const action = matchShortcut(event);
     if (action) {
@@ -519,11 +532,37 @@ const SCRIPT: &str = r##"
       return;
     }
 
+    if (isOverlayEvent(event)) {
+      event.stopImmediatePropagation();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        hide();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        go(input.value);
+      }
+      return;
+    }
+
     if (event.key === "Escape" && open) {
       event.preventDefault();
       event.stopImmediatePropagation();
       hide();
     }
+  }, true);
+
+  ["keypress", "keyup"].forEach(function (type) {
+    window.addEventListener(type, function (event) {
+      if (isOverlayEvent(event)) event.stopImmediatePropagation();
+    }, true);
+  });
+
+  // Si la página se queda con el foco mientras el overlay está abierto,
+  // devolverlo al campo de URL.
+  document.addEventListener("focusin", function (event) {
+    if (!open || host === null) return;
+    if (event.composedPath().indexOf(host) !== -1) return;
+    input.focus();
   }, true);
 
   // Atajos reenviados desde iframes (ver rama window.top !== window).
