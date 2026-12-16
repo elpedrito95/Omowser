@@ -1,0 +1,543 @@
+use tao::{
+    dpi::{PhysicalPosition, PhysicalSize},
+    event_loop::EventLoopProxy,
+    window::Window,
+};
+use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+
+const START_URL: &str = "https://duckduckgo.com";
+const FALLBACK_TITLE: &str = "Nueva pestaña";
+
+/// Acciones nativas que la página pide ejecutar al proceso principal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    NewTab,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+}
+
+impl Shortcut {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "new-tab" => Some(Self::NewTab),
+            "close-tab" => Some(Self::CloseTab),
+            "next-tab" => Some(Self::NextTab),
+            "prev-tab" => Some(Self::PreviousTab),
+            _ => None,
+        }
+    }
+}
+
+/// Eventos que los WebViews envían al bucle de eventos.
+#[derive(Debug)]
+pub enum Event {
+    Shortcut(Shortcut),
+    Title { id: usize, title: String },
+}
+
+struct Tab {
+    id: usize,
+    url: String,
+    title: String,
+    webview: Option<WebView>,
+}
+
+pub struct Browser {
+    window: Window,
+    // Un único WebContext compartido por todas las pestañas.
+    context: WebContext,
+    proxy: EventLoopProxy<Event>,
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: usize,
+}
+
+impl Browser {
+    pub fn new(window: Window, proxy: EventLoopProxy<Event>) -> Self {
+        let mut browser = Self {
+            window,
+            context: WebContext::new(None),
+            proxy,
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 0,
+        };
+        browser.open_tab();
+        browser
+    }
+
+    /// Muestra la ventana cuando la primera pestaña ya está lista.
+    pub fn show(&self) {
+        self.window.set_visible(true);
+        self.window.set_focus();
+        // El WebView2 recién creado no recibe teclado hasta enfocarlo
+        // después de mostrar la ventana.
+        self.focus_active();
+    }
+
+    /// Devuelve el foco de teclado a la pestaña activa.
+    pub fn focus_active(&self) {
+        if let Some(webview) = self.tabs.get(self.active).and_then(|tab| tab.webview.as_ref()) {
+            let _ = webview.focus();
+        }
+    }
+
+    /// Ajusta los WebViews al nuevo tamaño de la ventana.
+    pub fn resize(&mut self) {
+        let bounds = self.bounds();
+        for tab in &self.tabs {
+            if let Some(webview) = &tab.webview {
+                let _ = webview.set_bounds(bounds);
+            }
+        }
+    }
+
+    /// Procesa un evento de un WebView. Devuelve `false` para cerrar la app.
+    pub fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::Title { id, title } => {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.title = title;
+                }
+                if self.tabs.get(self.active).map(|tab| tab.id) == Some(id) {
+                    self.update_title();
+                }
+                true
+            }
+            Event::Shortcut(shortcut) => self.run(shortcut),
+        }
+    }
+
+    fn run(&mut self, shortcut: Shortcut) -> bool {
+        match shortcut {
+            Shortcut::NewTab => {
+                self.open_tab();
+                true
+            }
+            Shortcut::CloseTab => self.close_tab(),
+            Shortcut::NextTab => {
+                if self.tabs.len() > 1 {
+                    let next = (self.active + 1) % self.tabs.len();
+                    self.activate(next);
+                }
+                true
+            }
+            Shortcut::PreviousTab => {
+                if self.tabs.len() > 1 {
+                    let prev = (self.active + self.tabs.len() - 1) % self.tabs.len();
+                    self.activate(prev);
+                }
+                true
+            }
+        }
+    }
+
+    /// Inserta una pestaña nueva justo después de la activa y la enfoca.
+    fn open_tab(&mut self) {
+        let id = self.next_id;
+        self.next_id += 1;
+
+        let tab = Tab {
+            id,
+            url: START_URL.to_string(),
+            title: String::new(),
+            // Lazy loading: el WebView se crea al activar la pestaña.
+            webview: None,
+        };
+
+        let index = if self.tabs.is_empty() {
+            0
+        } else {
+            (self.active + 1).min(self.tabs.len())
+        };
+        self.tabs.insert(index, tab);
+        self.activate(index);
+    }
+
+    /// Cierra la pestaña activa. Devuelve `false` si era la última.
+    fn close_tab(&mut self) -> bool {
+        if self.tabs.is_empty() {
+            return false;
+        }
+
+        // Al soltar el WebView se destruye su controlador WebView2.
+        self.tabs.remove(self.active);
+
+        if self.tabs.is_empty() {
+            return false;
+        }
+
+        let next = self.active.min(self.tabs.len() - 1);
+        self.activate(next);
+        true
+    }
+
+    /// Deja visible y enfocada solo la pestaña indicada.
+    fn activate(&mut self, index: usize) {
+        self.active = index;
+        self.ensure_webview(index);
+
+        let bounds = self.bounds();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if let Some(webview) = &tab.webview {
+                if i == index {
+                    let _ = webview.set_bounds(bounds);
+                    let _ = webview.set_visible(true);
+                    let _ = webview.focus();
+                } else {
+                    let _ = webview.set_visible(false);
+                }
+            }
+        }
+
+        self.update_title();
+    }
+
+    /// Crea el WebView de la pestaña si todavía no existe.
+    fn ensure_webview(&mut self, index: usize) {
+        if self.tabs[index].webview.is_some() {
+            return;
+        }
+
+        let id = self.tabs[index].id;
+        let url = self.tabs[index].url.clone();
+        let bounds = self.bounds();
+
+        match build_webview(
+            &self.window,
+            &mut self.context,
+            &self.proxy,
+            id,
+            &url,
+            bounds,
+        ) {
+            Ok(webview) => self.tabs[index].webview = Some(webview),
+            Err(err) => eprintln!("No se pudo crear el WebView2: {err}"),
+        }
+    }
+
+    fn bounds(&self) -> Rect {
+        let size = self.window.inner_size();
+        Rect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: PhysicalSize::new(size.width, size.height).into(),
+        }
+    }
+
+    fn update_title(&self) {
+        let total = self.tabs.len();
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let title = tab.title.trim();
+        let title = if title.is_empty() {
+            FALLBACK_TITLE
+        } else {
+            title
+        };
+        self.window
+            .set_title(&format!("[{}/{}] {}", self.active + 1, total, title));
+    }
+}
+
+fn build_webview(
+    window: &Window,
+    context: &mut WebContext,
+    proxy: &EventLoopProxy<Event>,
+    id: usize,
+    url: &str,
+    bounds: Rect,
+) -> wry::Result<WebView> {
+    let title_proxy = proxy.clone();
+    let ipc_proxy = proxy.clone();
+
+    WebViewBuilder::new_with_web_context(context)
+        .with_bounds(bounds)
+        .with_visible(false)
+        .with_url(url)
+        .with_background_color((255, 255, 255, 255))
+        .with_default_context_menus(false)
+        .with_browser_accelerator_keys(false)
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_initialization_script(SCRIPT)
+        .with_ipc_handler(move |request: wry::http::Request<String>| {
+            if let Some(shortcut) = Shortcut::parse(request.body()) {
+                let _ = ipc_proxy.send_event(Event::Shortcut(shortcut));
+            }
+        })
+        .with_document_title_changed_handler(move |title| {
+            let _ = title_proxy.send_event(Event::Title { id, title });
+        })
+        .build_as_child(window)
+}
+
+const SCRIPT: &str = r##"
+(function () {
+  function matchShortcut(event) {
+    const ctrl = event.ctrlKey || event.metaKey;
+    const alt = event.altKey;
+    const shift = event.shiftKey;
+    const code = event.code;
+    const key = event.key;
+
+    if (ctrl && !alt && !shift && (code === "KeyL" || key === "l" || key === "L")) {
+      return "url";
+    }
+    if (alt && !ctrl && (code === "ArrowLeft" || key === "ArrowLeft")) {
+      return "back";
+    }
+    if (alt && !ctrl && (code === "ArrowRight" || key === "ArrowRight")) {
+      return "forward";
+    }
+    if (ctrl && !alt && !shift && (code === "KeyR" || key === "r" || key === "R")) {
+      return "reload";
+    }
+    if (ctrl && !alt && !shift && (code === "KeyT" || key === "t" || key === "T")) {
+      return "new-tab";
+    }
+    if (ctrl && !alt && !shift && (code === "KeyW" || key === "w" || key === "W")) {
+      return "close-tab";
+    }
+    if (ctrl && !alt && (code === "Tab" || key === "Tab")) {
+      return shift ? "prev-tab" : "next-tab";
+    }
+    return null;
+  }
+
+  function sendNative(action) {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === "function") {
+        window.ipc.postMessage(action);
+      }
+    } catch (e) {}
+  }
+
+  if (window.top !== window) {
+    // En iframes, reenviar los atajos al frame principal.
+    window.addEventListener("keydown", function (event) {
+      const action = matchShortcut(event);
+      if (!action) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      try {
+        window.top.postMessage({ __omowserShortcut: action }, "*");
+      } catch (e) {}
+    }, true);
+    return;
+  }
+
+  if (window.__omowserOverlayInstalled) return;
+  window.__omowserOverlayInstalled = true;
+
+  const SEARCH_URL = "https://duckduckgo.com/?q=";
+
+  let host = null;
+  let input = null;
+  let open = false;
+  let pendingShow = false;
+
+  function ensureUi() {
+    if (host) return true;
+
+    const root = document.documentElement || document.head || document.body;
+    if (!root) return false;
+
+    host = document.createElement("div");
+    host.id = "__omowser_url_overlay__";
+    host.style.cssText = [
+      "position:fixed",
+      "top:12px",
+      "left:50%",
+      "transform:translateX(-50%)",
+      "width:min(680px, calc(100vw - 24px))",
+      "z-index:2147483647",
+      "display:none"
+    ].join(";");
+    root.appendChild(host);
+
+    const shadow = host.attachShadow({ mode: "closed" });
+
+    const style = document.createElement("style");
+    style.textContent = [
+      ".box {",
+      "  display:flex;",
+      "  align-items:center;",
+      "  gap:8px;",
+      "  padding:8px 12px;",
+      "  background:rgba(28,28,30,0.97);",
+      "  border:1px solid rgba(255,255,255,0.22);",
+      "  border-radius:10px;",
+      "  box-shadow:0 8px 28px rgba(0,0,0,0.45);",
+      "  backdrop-filter:blur(10px);",
+      "}",
+      ".icon {",
+      "  color:#9aa0a6;",
+      "  font-size:15px;",
+      "  line-height:1;",
+      "  user-select:none;",
+      "}",
+      "input {",
+      "  flex:1;",
+      "  min-width:0;",
+      "  border:0;",
+      "  outline:0;",
+      "  background:transparent;",
+      "  color:#f5f5f5;",
+      "  font:15px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+      "  caret-color:#8ab4f8;",
+      "}",
+      "input::placeholder { color:#9aa0a6; }"
+    ].join("\n");
+
+    const box = document.createElement("div");
+    box.className = "box";
+
+    const icon = document.createElement("span");
+    icon.className = "icon";
+    icon.textContent = "\u2315";
+
+    input = document.createElement("input");
+    input.type = "text";
+    input.placeholder = "Buscar en DuckDuckGo o escribir una URL";
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", "URL o búsqueda");
+
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        go(input.value);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        hide();
+      }
+    }, true);
+
+    box.appendChild(icon);
+    box.appendChild(input);
+    shadow.appendChild(style);
+    shadow.appendChild(box);
+
+    return true;
+  }
+
+  function show() {
+    if (!open) {
+      if (!ensureUi()) {
+        pendingShow = true;
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", function () {
+            if (pendingShow) {
+              pendingShow = false;
+              show();
+            }
+          }, { once: true });
+        }
+        return;
+      }
+    }
+
+    open = true;
+    host.style.display = "block";
+    input.value =
+      location.protocol === "http:" || location.protocol === "https:"
+        ? location.href
+        : "";
+    input.focus();
+    input.select();
+  }
+
+  function hide() {
+    if (!open) return;
+    open = false;
+    pendingShow = false;
+    host.style.display = "none";
+    input.value = "";
+    input.blur();
+  }
+
+  function go(raw) {
+    const value = raw.trim();
+    if (!value) {
+      hide();
+      return;
+    }
+
+    const target = /^https?:\/\//i.test(value)
+      ? value
+      : SEARCH_URL + encodeURIComponent(value);
+
+    hide();
+    window.location.href = target;
+  }
+
+  function runShortcut(action) {
+    if (action === "url") {
+      if (open) {
+        input.focus();
+        input.select();
+      } else {
+        show();
+      }
+      return;
+    }
+
+    if (action === "back") {
+      hide();
+      history.back();
+      return;
+    }
+
+    if (action === "forward") {
+      hide();
+      history.forward();
+      return;
+    }
+
+    if (action === "reload") {
+      hide();
+      location.reload();
+      return;
+    }
+
+    if (action === "new-tab" || action === "close-tab" ||
+        action === "next-tab" || action === "prev-tab") {
+      hide();
+      sendNative(action);
+    }
+  }
+
+  window.addEventListener("keydown", function (event) {
+    const action = matchShortcut(event);
+    if (action) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      runShortcut(action);
+      return;
+    }
+
+    if (event.key === "Escape" && open) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      hide();
+    }
+  }, true);
+
+  // Atajos reenviados desde iframes (ver rama window.top !== window).
+  window.addEventListener("message", function (event) {
+    const data = event.data;
+    if (data && typeof data === "object" && data.__omowserShortcut) {
+      runShortcut(data.__omowserShortcut);
+    }
+  });
+
+  window.addEventListener("pointerdown", function (event) {
+    if (open && host && !event.composedPath().includes(host)) {
+      hide();
+    }
+  }, true);
+})();
+"##;

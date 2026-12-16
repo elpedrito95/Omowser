@@ -76,10 +76,74 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 | Working Set WebView2 | 401,6 MB | 394,2 MB | -7,4 MB |
 | Private Bytes WebView2 | 232,9 MB | 220,6 MB | -12,3 MB |
 
+## Etapa 3 — Multi-pestaña con lazy loading
+
+- **Fecha/hora:** 2026-12-16 20:10:22
+- **Código:** lógica de pestañas en `src/tabs.rs` con un único `WebContext` compartido; `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` (y `Ctrl+Shift+Tab`); título `[índice/total] Título`; solo la pestaña activa tiene el WebView visible y el resto se oculta con `set_visible(false)`; el WebView de cada pestaña se crea recién al activarla.
+
+| Métrica | Valor |
+|---|---:|
+| CPU app (% total, 8 lógicos) | 0,33 % |
+| CPU app (% de un núcleo) | 2,60 % |
+| CPU sistema línea base | 12,00 % |
+| CPU sistema promedio durante muestra | 12,67 % |
+| Working Set promedio (app + WebView2) | 412,6 MB |
+| Working Set máximo | 412,8 MB |
+| Private Bytes promedio | 244,0 MB |
+| Private Bytes máximo | 245,3 MB |
+| Procesos (app + WebView2) | 7 |
+| Working Set solo proceso `omowser` | 21,0 MB |
+| Private Bytes solo proceso `omowser` | 3,3 MB |
+| Working Set WebView2 | 391,6 MB |
+| Private Bytes WebView2 | 240,7 MB |
+| RAM libre antes de lanzar | 2063,1 MB |
+| RAM libre después de medir | 1874,1 MB |
+
+### Escenario complementario: 3 pestañas con DuckDuckGo
+
+- **Fecha/hora:** 2026-12-16 20:11:16
+- **Código:** misma build, 3 pestañas abiertas con `Ctrl+T` y la tercera activa.
+
+| Métrica | Valor |
+|---|---:|
+| CPU app (% total, 8 lógicos) | 0,61 % |
+| CPU app (% de un núcleo) | 4,90 % |
+| CPU sistema línea base | 9,00 % |
+| CPU sistema promedio durante muestra | 12,67 % |
+| Working Set promedio (app + WebView2) | 659,4 MB |
+| Working Set máximo | 663,5 MB |
+| Private Bytes promedio | 402,6 MB |
+| Private Bytes máximo | 429,5 MB |
+| Procesos (app + WebView2) | 9 |
+| Working Set solo proceso `omowser` | 21,3 MB |
+| Private Bytes solo proceso `omowser` | 3,5 MB |
+| RAM libre antes de lanzar | 2125,4 MB |
+| RAM libre después de medir | 1352,1 MB |
+
+## Comparación etapa 2 → etapa 3
+
+| Métrica | Etapa 2 | Etapa 3 | Diferencia |
+|---|---:|---:|---:|
+| CPU app (% total) | 0,35 % | 0,33 % | -0,02 pp |
+| CPU app (% de un núcleo) | 2,80 % | 2,60 % | -0,20 pp |
+| Working Set promedio | 413,7 MB | 412,6 MB | -1,1 MB |
+| Working Set máximo | 416,0 MB | 412,8 MB | -3,2 MB |
+| Private Bytes promedio | 228,2 MB | 244,0 MB | +15,8 MB |
+| Private Bytes máximo | 231,6 MB | 245,3 MB | +13,7 MB |
+| Procesos | 7 | 7 | 0 |
+| Working Set solo `omowser` | 21,0 MB | 21,0 MB | 0,0 MB |
+| Private Bytes solo `omowser` | 3,4 MB | 3,3 MB | -0,1 MB |
+| Working Set WebView2 | 394,2 MB | 391,6 MB | -2,6 MB |
+| Private Bytes WebView2 | 220,6 MB | 240,7 MB | +20,1 MB |
+
 ## Observaciones
 
 - La etapa 2 no incrementó el consumo de forma medible: las diferencias están dentro de la variación normal entre corridas (caché de WebView2, red y carga del sistema).
 - El proceso propio `omowser` ocupa aproximadamente 21 MB de Working Set y 3,4 MB de Private Bytes; el resto corresponde a los procesos de WebView2.
 - La línea base de CPU del sistema varió entre corridas (21 % vs 10,4 %), por lo que la comparación más estable es el CPU absoluto de la app y no el porcentaje del sistema.
 - La RAM libre del sistema no es directamente comparable entre etapas porque otras aplicaciones también cambiaron su uso; se registra como contexto.
+- **Etapa 3:** con una sola pestaña el consumo es equivalente al de la etapa 2; el costo de las pestañas es exclusivamente de WebView2 (el proceso `omowser` sigue en ~21 MB / 3,3 MB con 1 o 3 pestañas).
+- **Etapa 3:** cada pestaña adicional con DuckDuckGo cargado agrega ~123 MB de Working Set, ~80 MB de Private Bytes y un proceso renderer de WebView2 (7 procesos con 1 pestaña, 9 con 3).
+- **Etapa 3:** las pestañas en segundo plano se ocultan con `SetIsVisible(false)` y WebView2 les aplica throttling, pero su memoria no se libera; eso queda para la hibernación de la etapa 4.
+- **Etapa 3:** el Private Bytes total subió ~16 MB respecto de la etapa 2, dentro de la variación del perfil/caché de WebView2 entre corridas.
 - Próximas etapas: agregar una nueva sección a este archivo con el mismo formato.

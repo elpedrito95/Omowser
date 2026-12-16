@@ -1,0 +1,21 @@
+# STATUS.md
+
+- **Etapa actual:** Etapa 3 completada; Etapa 4 pendiente.
+- **Qué funciona:**
+  - Ventana nativa de Windows sin menú, centrada y al 80 % de la pantalla.
+  - Multi-pestaña con un único `WebContext` compartido: `Ctrl+T` (nueva), `Ctrl+W` (cerrar), `Ctrl+Tab` (siguiente) y `Ctrl+Shift+Tab` (anterior).
+  - Barra de título nativa con el formato `[índice/total] Título`.
+  - Solo la pestaña activa tiene el WebView visible; las demás quedan ocultas y se les aplica el throttling de WebView2.
+  - El WebView de cada pestaña se crea recién al activarla (lazy loading).
+  - Al cerrar la última pestaña con `Ctrl+W` se cierra la aplicación.
+  - `Ctrl+L`: overlay minimalista para URL o búsqueda en DuckDuckGo (`Enter` navega, `Escape` oculta).
+  - `Alt+Left` (atrás), `Alt+Right` (adelante) y `Ctrl+R` (recargar).
+  - Foco de teclado corregido: el WebView2 recibe las teclas sin necesidad de hacer clic.
+- **Estructura de `src/`:**
+  - `main.rs`: event loop, cierre de ventana, resize y eventos de usuario.
+  - `window.rs`: creación de la ventana nativa (tamaño, centrado, oculta hasta tener la primera pestaña).
+  - `tabs.rs`: pestañas, `WebContext` compartido, título, IPC de atajos y script inyectado (overlay + atajos).
+- **Notas:**
+  - Etapas 1 y 2 no tienen tag; los tags se crean a partir de `v0.3-etapa3`.
+  - Escribir un dominio sin esquema (por ejemplo `example.com`) sigue yendo a la búsqueda de DuckDuckGo, comportamiento heredado de la etapa 2.
+- **Próximo paso exacto:** Etapa 4 — hibernación automática: registrar el último uso de cada pestaña, destruir el `WebView` de las pestañas en segundo plano tras 5 minutos de inactividad conservando URL y título, y recrearlo al volver a seleccionarla.
