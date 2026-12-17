@@ -172,6 +172,28 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 | Working Set solo `omowser` | 21,3 MB | 20,3 MB | -1,0 MB |
 | Private Bytes solo `omowser` | 3,5 MB | 3,4 MB | -0,1 MB |
 
+## Etapa 5 — Bloqueador en red
+
+- **Fecha/hora:** 2026-12-16 21:26:09
+- **Código:** `src/blocker.rs` lee `blocklist.txt` de la carpeta del ejecutable hacia un `HashSet<String>`; en cada WebView2 instala `WebResourceRequested` (filtro `*`, todas las fuentes cuando el runtime soporta `ICoreWebView2_22`) y responde 403 a las peticiones cuyo host coincide con un dominio de la lista o un subdominio suyo. Si `blocklist.txt` no existe o está vacío no se instala el handler.
+- **Escenario:** app abierta con `https://duckduckgo.com`, `target\debug\blocklist.txt` con 5 dominios de anuncios/rastreo (`doubleclick.net`, `googlesyndication.com`, `googleadservices.com`, `adservice.google.com`, `scorecardresearch.com`), sin interacción.
+
+| Métrica | Valor |
+|---|---:|
+| CPU app (% total, 8 lógicos) | 0,49 % |
+| CPU app (% de un núcleo) | 3,96 % |
+| CPU sistema línea base | 29,00 % |
+| CPU sistema promedio durante muestra | 8,00 % |
+| Working Set promedio (app + WebView2) | 421,9 MB |
+| Working Set máximo | 422,1 MB |
+| Private Bytes promedio | 248,1 MB |
+| Private Bytes máximo | 252,9 MB |
+| Procesos (app + WebView2) | 7 |
+| Working Set solo proceso `omowser` | 21,5 MB |
+| Private Bytes solo proceso `omowser` | 3,4 MB |
+| RAM libre antes de lanzar | 1501,7 MB |
+| RAM libre después de medir | 1492,0 MB |
+
 ## Observaciones
 
 - La etapa 2 no incrementó el consumo de forma medible: las diferencias están dentro de la variación normal entre corridas (caché de WebView2, red y carga del sistema).
@@ -185,4 +207,6 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 - **Etapa 4:** al hibernar las 2 pestañas en segundo plano (destruir su WebView2) la app vuelve a 7 procesos (un solo WebView activo) y baja a 336,6 MB de Working Set y 200,4 MB de Private Bytes frente a 659,4 MB y 402,6 MB con las 3 pestañas activas de la etapa 3 (-322,8 MB y -202,2 MB).
 - **Etapa 4:** la hibernación la dispara el temporizador del bucle de eventos (`ControlFlow::WaitUntil`); en la prueba real las pestañas se destruyeron a los ~289 s y ~298 s del cambio (5 min desde el último uso de cada una) y al reactivarlas se recrearon cargando su URL original.
 - **Etapa 4:** el CPU del sistema durante la muestra (40 %) fue anómalamente alto frente a la línea base (3,67 %), atribuible a otras aplicaciones del equipo; el CPU propio de la app fue 0,49 % del total.
+- **Etapa 5:** el bloqueador no agrega procesos ni un aumento medible de memoria o CPU respecto de la etapa 3 con una pestaña (diferencias dentro de la variación entre corridas: 421,9 MB de Working Set y 248,1 MB de Private Bytes, con el proceso `omowser` en 21,5 MB / 3,4 MB).
+- **Etapa 5:** sin `blocklist.txt` o con la lista vacía no se registra el handler de peticiones (overhead cero); con la lista cargada, las peticiones a dominios de la lista o subdominios se cortan con HTTP 403 antes de salir a la red (verificado con un servidor local que no recibió ninguna petición para recursos bloqueados: imagen, script, CSS, iframe, fetch y navegación directa).
 - Próximas etapas: agregar una nueva sección a este archivo con el mismo formato.

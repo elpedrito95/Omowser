@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod blocker;
 mod tabs;
 mod window;
 

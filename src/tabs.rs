@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use tao::{
     dpi::{PhysicalPosition, PhysicalSize},
@@ -6,6 +9,8 @@ use tao::{
     window::Window,
 };
 use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+
+use crate::blocker::Blocker;
 
 const START_URL: &str = "https://duckduckgo.com";
 const FALLBACK_TITLE: &str = "Nueva pestaña";
@@ -53,6 +58,7 @@ pub struct Browser {
     window: Window,
     // Un único WebContext compartido por todas las pestañas.
     context: WebContext,
+    blocker: Arc<Blocker>,
     proxy: EventLoopProxy<Event>,
     tabs: Vec<Tab>,
     active: usize,
@@ -64,6 +70,7 @@ impl Browser {
         let mut browser = Self {
             window,
             context: WebContext::new(None),
+            blocker: Arc::new(Blocker::load_from_exe_dir()),
             proxy,
             tabs: Vec::new(),
             active: 0,
@@ -257,6 +264,7 @@ impl Browser {
         match build_webview(
             &self.window,
             &mut self.context,
+            Arc::clone(&self.blocker),
             &self.proxy,
             id,
             &url,
@@ -294,6 +302,7 @@ impl Browser {
 fn build_webview(
     window: &Window,
     context: &mut WebContext,
+    blocker: Arc<Blocker>,
     proxy: &EventLoopProxy<Event>,
     id: usize,
     url: &str,
@@ -302,10 +311,11 @@ fn build_webview(
     let title_proxy = proxy.clone();
     let ipc_proxy = proxy.clone();
 
-    WebViewBuilder::new_with_web_context(context)
+    // Sin `.with_url(...)`: primero se instala el bloqueador y recién después
+    // se navega, para que la petición inicial también pase por el filtro.
+    let webview = WebViewBuilder::new_with_web_context(context)
         .with_bounds(bounds)
         .with_visible(false)
-        .with_url(url)
         .with_background_color((255, 255, 255, 255))
         .with_default_context_menus(false)
         .with_browser_accelerator_keys(false)
@@ -319,7 +329,11 @@ fn build_webview(
         .with_document_title_changed_handler(move |title| {
             let _ = title_proxy.send_event(Event::Title { id, title });
         })
-        .build_as_child(window)
+        .build_as_child(window)?;
+
+    crate::blocker::attach(&webview, blocker)?;
+    webview.load_url(url)?;
+    Ok(webview)
 }
 
 const SCRIPT: &str = r##"

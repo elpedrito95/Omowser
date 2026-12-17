@@ -1,6 +1,6 @@
 # STATUS.md
 
-- **Etapa actual:** Etapa 4 implementada y medida (hibernación automática), pendiente de prueba personal del usuario para commit/tag `v0.4-etapa4`/push. Etapa 5 pendiente.
+- **Etapa actual:** Etapa 5 completada, probada y cerrada (bloqueador en red). Etapa 6 pendiente.
 - **Qué funciona:**
   - Ventana nativa de Windows sin menú, centrada y al 80 % de la pantalla.
   - Multi-pestaña con un único `WebContext` compartido: `Ctrl+T` (nueva), `Ctrl+W` (cerrar), `Ctrl+Tab` (siguiente) y `Ctrl+Shift+Tab` (anterior).
@@ -17,12 +17,16 @@
   - `Alt+Left` (atrás), `Alt+Right` (adelante) y `Ctrl+R` (recargar).
   - Foco de teclado corregido: el WebView2 recibe las teclas sin necesidad de hacer clic.
   - Hibernación automática: cada pestaña registra su último uso; si una pestaña en segundo plano supera 5 minutos de inactividad se destruye su `WebView` conservando URL y título en memoria, y al volver a activarla se recrea el `WebView` cargando la URL automáticamente. El bucle de eventos despierta con `ControlFlow::WaitUntil` en el próximo vencimiento.
+  - Bloqueador en red: al iniciar lee `blocklist.txt` desde la carpeta del ejecutable (un dominio por línea; ignora líneas vacías y comentarios `#`, admite prefijos `*.`, `.`, `||` y `http(s)://`). Intercepta las peticiones en WebView2 con `WebResourceRequested` y responde 403 antes de descargar recursos si el host coincide con un dominio de la lista o un subdominio. Si no hay archivo o está vacío, no se instala el handler (overhead cero).
 - **Estructura de `src/`:**
   - `main.rs`: event loop, cierre de ventana, resize, eventos de usuario y temporizador de hibernación (`StartCause::ResumeTimeReached`).
   - `window.rs`: creación de la ventana nativa (tamaño, centrado, oculta hasta tener la primera pestaña).
-  - `tabs.rs`: pestañas, `WebContext` compartido, título, hibernación (`last_used`, `hibernate_expired`, `next_hibernation`), IPC de atajos y script inyectado (overlay + atajos + normalización de URL).
+  - `tabs.rs`: pestañas, `WebContext` compartido, título, hibernación (`last_used`, `hibernate_expired`, `next_hibernation`), carga del bloqueador en cada WebView antes de navegar, IPC de atajos y script inyectado (overlay + atajos + normalización de URL).
+  - `blocker.rs`: carga y normalización de `blocklist.txt`, matching de dominios/subdominios (`Blocker`) e instalación de `WebResourceRequested` en WebView2 (`attach`).
 - **Notas:**
   - Etapas 1 y 2 no tienen tag; los tags se crean a partir de `v0.3-etapa3`.
-  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad. La Etapa 4 está a la espera de esa prueba; el tag `v0.4-etapa4` se crea al cerrarla.
+  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad. La Etapa 5 fue probada personalmente por el usuario y cerrada con el tag `v0.5-etapa5`.
   - Medición de Etapa 4 en `docs/consumo-recursos.md`: con 3 pestañas y 2 hibernadas baja a 336,6 MB Working Set / 200,4 MB Private Bytes / 7 procesos (vs. 659,4 MB / 402,6 MB / 9 con 3 activas).
-- **Próximo paso exacto:** tras la prueba personal del usuario (3 pestañas, volver a una y esperar 5 min, comprobar que al cambiar a una pestaña hibernada recarga su URL), commit + tag `v0.4-etapa4` + `git push && git push --tags`. Luego Etapa 5 — Bloqueador en red (`src/blocker.rs`).
+  - Medición de Etapa 5 en `docs/consumo-recursos.md`: 1 pestaña con blocklist de 5 dominios: 421,9 MB Working Set / 248,1 MB Private Bytes / 7 procesos / 0,49 % CPU total, sin aumento medible respecto de la etapa 3.
+  - Para el acceso a `WebResourceRequested` se usan `webview2-com` 0.39 y `windows` 0.62, las mismas bindings que ya utiliza `wry` (no agregan crates nuevos al árbol).
+- **Próximo paso exacto:** Etapa 6 — Persistencia y optimización final (`src/storage.rs`, marcadores y `[profile.release]`), una vez que el usuario lo indique.
