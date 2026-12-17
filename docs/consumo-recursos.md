@@ -194,6 +194,30 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 | RAM libre antes de lanzar | 1501,7 MB |
 | RAM libre después de medir | 1492,0 MB |
 
+## Etapa 6 — Persistencia de marcadores y optimización final
+
+- **Fecha/hora:** 2026-12-16 21:57:20
+- **Código:** `src/storage.rs` carga y persiste marcadores en `bookmarks.txt` junto al ejecutable con formato `URL | Título`; `Ctrl+D` guarda la página actual vía IPC y `Ctrl+L` + `:b` muestra la lista de marcadores en el overlay (flechas, `Enter`, `Escape` y clic). `Cargo.toml` configura `[profile.release]` con `opt-level = "z"`, `lto = true` y `strip = true`.
+- **Escenario:** build `target\debug\omowser.exe`, app abierta con `https://duckduckgo.com`, sin interacción, con `target\debug\bookmarks.txt` de 2 entradas cargado al inicio.
+
+| Métrica | Valor |
+|---|---:|
+| CPU app (% total, 8 lógicos) | 0,57 % |
+| CPU app (% de un núcleo) | 4,58 % |
+| CPU sistema línea base | 17,33 % |
+| CPU sistema promedio durante muestra | 20,00 % |
+| Working Set promedio (app + WebView2) | 416,0 MB |
+| Working Set máximo | 416,2 MB |
+| Private Bytes promedio | 247,0 MB |
+| Private Bytes máximo | 248,7 MB |
+| Procesos (app + WebView2) | 7 |
+| Working Set solo proceso `omowser` | 21,2 MB |
+| Private Bytes solo proceso `omowser` | 3,3 MB |
+| RAM libre antes de lanzar | 2042,4 MB |
+| RAM libre después de medir | 1904,6 MB |
+
+- **Tamaño de ejecutables:** `target\release\omowser.exe` con el nuevo perfil: 676.864 bytes (0,65 MB); `target\debug\omowser.exe`: 2.275.328 bytes (2,17 MB).
+
 ## Observaciones
 
 - La etapa 2 no incrementó el consumo de forma medible: las diferencias están dentro de la variación normal entre corridas (caché de WebView2, red y carga del sistema).
@@ -209,4 +233,7 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 - **Etapa 4:** el CPU del sistema durante la muestra (40 %) fue anómalamente alto frente a la línea base (3,67 %), atribuible a otras aplicaciones del equipo; el CPU propio de la app fue 0,49 % del total.
 - **Etapa 5:** el bloqueador no agrega procesos ni un aumento medible de memoria o CPU respecto de la etapa 3 con una pestaña (diferencias dentro de la variación entre corridas: 421,9 MB de Working Set y 248,1 MB de Private Bytes, con el proceso `omowser` en 21,5 MB / 3,4 MB).
 - **Etapa 5:** sin `blocklist.txt` o con la lista vacía no se registra el handler de peticiones (overhead cero); con la lista cargada, las peticiones a dominios de la lista o subdominios se cortan con HTTP 403 antes de salir a la red (verificado con un servidor local que no recibió ninguna petición para recursos bloqueados: imagen, script, CSS, iframe, fetch y navegación directa).
-- Próximas etapas: agregar una nueva sección a este archivo con el mismo formato.
+- **Etapa 6:** los marcadores en memoria no agregan procesos ni un impacto medible (416,0 MB Working Set / 247,0 MB Private Bytes / 7 procesos / 0,57 % CPU total, dentro de la variación entre corridas); el archivo `bookmarks.txt` solo se reescribe al guardar o actualizar un marcador con `Ctrl+D`.
+- **Etapa 6:** el perfil release (`opt-level = "z"`, `lto = true`, `strip = true`) deja el ejecutable en 676.864 bytes (0,65 MB), frente a 2.275.328 bytes (2,17 MB) del build debug.
+- **Etapa 6:** verificado con servidor local que `Ctrl+D` guarda `URL | Título`, no duplica al repetir, persiste tras reiniciar, `:b` permite abrir con `Enter`/flechas y `Escape` cierra sin navegar; la lista vacía no navega ni cierra la app. Se repitió la prueba de bloqueador de Etapa 5 sin regresiones.
+- **Fin de la hoja de ruta:** todas las etapas están implementadas; las próximas secciones, si las hay, se agregan a este archivo con el mismo formato.

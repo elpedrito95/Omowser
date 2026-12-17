@@ -1,6 +1,6 @@
 # STATUS.md
 
-- **Etapa actual:** Etapa 5 completada, probada y cerrada (bloqueador en red). Etapa 6 pendiente.
+- **Etapa actual:** Etapa 6 completada, probada y cerrada (persistencia de marcadores y optimización final). Hoja de ruta completa.
 - **Qué funciona:**
   - Ventana nativa de Windows sin menú, centrada y al 80 % de la pantalla.
   - Multi-pestaña con un único `WebContext` compartido: `Ctrl+T` (nueva), `Ctrl+W` (cerrar), `Ctrl+Tab` (siguiente) y `Ctrl+Shift+Tab` (anterior).
@@ -18,15 +18,18 @@
   - Foco de teclado corregido: el WebView2 recibe las teclas sin necesidad de hacer clic.
   - Hibernación automática: cada pestaña registra su último uso; si una pestaña en segundo plano supera 5 minutos de inactividad se destruye su `WebView` conservando URL y título en memoria, y al volver a activarla se recrea el `WebView` cargando la URL automáticamente. El bucle de eventos despierta con `ControlFlow::WaitUntil` en el próximo vencimiento.
   - Bloqueador en red: al iniciar lee `blocklist.txt` desde la carpeta del ejecutable (un dominio por línea; ignora líneas vacías y comentarios `#`, admite prefijos `*.`, `.`, `||` y `http(s)://`). Intercepta las peticiones en WebView2 con `WebResourceRequested` y responde 403 antes de descargar recursos si el host coincide con un dominio de la lista o un subdominio. Si no hay archivo o está vacío, no se instala el handler (overhead cero).
+  - Marcadores: `Ctrl+D` guarda la página actual en `bookmarks.txt` junto al ejecutable con formato `URL | Título`; si la URL ya existe actualiza el título sin duplicar y solo acepta URLs `http(s)://`. `Ctrl+L` + `:b` muestra la lista de marcadores en el overlay: flechas arriba/abajo seleccionan, `Enter` abre, `Escape` cierra y también se puede hacer clic en una entrada. Los marcadores persisten entre reinicios.
 - **Estructura de `src/`:**
   - `main.rs`: event loop, cierre de ventana, resize, eventos de usuario y temporizador de hibernación (`StartCause::ResumeTimeReached`).
   - `window.rs`: creación de la ventana nativa (tamaño, centrado, oculta hasta tener la primera pestaña).
-  - `tabs.rs`: pestañas, `WebContext` compartido, título, hibernación (`last_used`, `hibernate_expired`, `next_hibernation`), carga del bloqueador en cada WebView antes de navegar, IPC de atajos y script inyectado (overlay + atajos + normalización de URL).
+  - `tabs.rs`: pestañas, `WebContext` compartido, título, hibernación (`last_used`, `hibernate_expired`, `next_hibernation`), carga del bloqueador en cada WebView antes de navegar, IPC de atajos/marcadores y script inyectado (overlay, lista de marcadores, atajos y normalización de URL).
   - `blocker.rs`: carga y normalización de `blocklist.txt`, matching de dominios/subdominios (`Blocker`) e instalación de `WebResourceRequested` en WebView2 (`attach`).
+  - `storage.rs`: carga, guardado y serialización JSON de marcadores en `bookmarks.txt` junto al ejecutable (`Storage`).
 - **Notas:**
   - Etapas 1 y 2 no tienen tag; los tags se crean a partir de `v0.3-etapa3`.
-  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad. La Etapa 5 fue probada personalmente por el usuario y cerrada con el tag `v0.5-etapa5`.
+  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad. La Etapa 5 fue probada personalmente por el usuario y cerrada con el tag `v0.5-etapa5`; la Etapa 6 también fue probada personalmente y cerrada con el tag `v0.6-etapa6`.
   - Medición de Etapa 4 en `docs/consumo-recursos.md`: con 3 pestañas y 2 hibernadas baja a 336,6 MB Working Set / 200,4 MB Private Bytes / 7 procesos (vs. 659,4 MB / 402,6 MB / 9 con 3 activas).
   - Medición de Etapa 5 en `docs/consumo-recursos.md`: 1 pestaña con blocklist de 5 dominios: 421,9 MB Working Set / 248,1 MB Private Bytes / 7 procesos / 0,49 % CPU total, sin aumento medible respecto de la etapa 3.
+  - Medición de Etapa 6 en `docs/consumo-recursos.md`: 1 pestaña con 2 marcadores cargados: 416,0 MB Working Set / 247,0 MB Private Bytes / 7 procesos / 0,57 % CPU total; release con `[profile.release]` (`opt-level = "z"`, `lto = true`, `strip = true`): 676.864 bytes (0,65 MB).
   - Para el acceso a `WebResourceRequested` se usan `webview2-com` 0.39 y `windows` 0.62, las mismas bindings que ya utiliza `wry` (no agregan crates nuevos al árbol).
-- **Próximo paso exacto:** Etapa 6 — Persistencia y optimización final (`src/storage.rs`, marcadores y `[profile.release]`), una vez que el usuario lo indique.
+- **Próximo paso exacto:** no quedan etapas en `PLAN.md`. La hoja de ruta está completa; cualquier mejora futura debe tratarse como una etapa nueva, probarse personalmente y documentarse en `STATUS.md` y `docs/consumo-recursos.md`.

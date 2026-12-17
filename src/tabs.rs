@@ -10,7 +10,7 @@ use tao::{
 };
 use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
-use crate::blocker::Blocker;
+use crate::{blocker::Blocker, storage::Storage};
 
 const START_URL: &str = "https://duckduckgo.com";
 const FALLBACK_TITLE: &str = "Nueva pestaña";
@@ -43,6 +43,8 @@ impl Shortcut {
 pub enum Event {
     Shortcut(Shortcut),
     Title { id: usize, title: String },
+    Bookmark { id: usize, url: String, title: String },
+    Bookmarks { id: usize },
 }
 
 struct Tab {
@@ -59,6 +61,7 @@ pub struct Browser {
     // Un único WebContext compartido por todas las pestañas.
     context: WebContext,
     blocker: Arc<Blocker>,
+    storage: Storage,
     proxy: EventLoopProxy<Event>,
     tabs: Vec<Tab>,
     active: usize,
@@ -71,6 +74,7 @@ impl Browser {
             window,
             context: WebContext::new(None),
             blocker: Arc::new(Blocker::load_from_exe_dir()),
+            storage: Storage::load_from_exe_dir(),
             proxy,
             tabs: Vec::new(),
             active: 0,
@@ -119,6 +123,31 @@ impl Browser {
                 true
             }
             Event::Shortcut(shortcut) => self.run(shortcut),
+            Event::Bookmark { id, url, title } => {
+                if self.tabs.iter().any(|tab| tab.id == id) {
+                    if let Err(err) = self.storage.add_bookmark(&url, &title) {
+                        eprintln!("No se pudo guardar el marcador: {err}");
+                    }
+                }
+                true
+            }
+            Event::Bookmarks { id } => {
+                let script = format!(
+                    "window.__omowserBookmarks && window.__omowserBookmarks({});",
+                    self.storage.to_json()
+                );
+                if let Some(webview) = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .and_then(|tab| tab.webview.as_ref())
+                {
+                    if let Err(err) = webview.evaluate_script(&script) {
+                        eprintln!("No se pudieron mostrar los marcadores: {err}");
+                    }
+                }
+                true
+            }
         }
     }
 
@@ -322,7 +351,17 @@ fn build_webview(
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_initialization_script(SCRIPT)
         .with_ipc_handler(move |request: wry::http::Request<String>| {
-            if let Some(shortcut) = Shortcut::parse(request.body()) {
+            let raw = request.body();
+            if raw == "bookmarks" {
+                let _ = ipc_proxy.send_event(Event::Bookmarks { id });
+            } else if let Some(rest) = raw.strip_prefix("bookmark\n") {
+                let (url, title) = rest.split_once('\n').unwrap_or((rest, ""));
+                let _ = ipc_proxy.send_event(Event::Bookmark {
+                    id,
+                    url: url.to_string(),
+                    title: title.to_string(),
+                });
+            } else if let Some(shortcut) = Shortcut::parse(raw) {
                 let _ = ipc_proxy.send_event(Event::Shortcut(shortcut));
             }
         })
@@ -356,6 +395,9 @@ const SCRIPT: &str = r##"
     }
     if (ctrl && !alt && !shift && (code === "KeyR" || key === "r" || key === "R")) {
       return "reload";
+    }
+    if (ctrl && !alt && !shift && (code === "KeyD" || key === "d" || key === "D")) {
+      return "bookmark";
     }
     if (ctrl && !alt && !shift && (code === "KeyT" || key === "t" || key === "T")) {
       return "new-tab";
@@ -398,8 +440,13 @@ const SCRIPT: &str = r##"
 
   let host = null;
   let input = null;
+  let list = null;
   let open = false;
   let pendingShow = false;
+  let bookmarks = [];
+  let bookmarkListOpen = false;
+  let awaitingBookmarks = false;
+  let selectedBookmark = 0;
 
   function ensureUi() {
     if (host) return true;
@@ -451,7 +498,45 @@ const SCRIPT: &str = r##"
       "  font:15px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;",
       "  caret-color:#8ab4f8;",
       "}",
-      "input::placeholder { color:#9aa0a6; }"
+      "input::placeholder { color:#9aa0a6; }",
+      ".list {",
+      "  margin-top:6px;",
+      "  background:rgba(28,28,30,0.97);",
+      "  border:1px solid rgba(255,255,255,0.22);",
+      "  border-radius:10px;",
+      "  box-shadow:0 8px 28px rgba(0,0,0,0.45);",
+      "  overflow:hidden;",
+      "  max-height:320px;",
+      "  overflow-y:auto;",
+      "  display:none;",
+      "}",
+      ".item {",
+      "  padding:8px 12px;",
+      "  cursor:pointer;",
+      "  border-top:1px solid rgba(255,255,255,0.08);",
+      "}",
+      ".item:first-child { border-top:0; }",
+      ".item.selected { background:rgba(138,180,248,0.22); }",
+      ".item-title {",
+      "  color:#f5f5f5;",
+      "  font:14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+      "  white-space:nowrap;",
+      "  overflow:hidden;",
+      "  text-overflow:ellipsis;",
+      "}",
+      ".item-url {",
+      "  color:#9aa0a6;",
+      "  font:12px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+      "  white-space:nowrap;",
+      "  overflow:hidden;",
+      "  text-overflow:ellipsis;",
+      "}",
+      ".empty {",
+      "  padding:10px 12px;",
+      "  color:#9aa0a6;",
+      "  font:14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+      "}",
+      "input[readonly] { color:#c7c7cc; }"
     ].join("\n");
 
     const box = document.createElement("div");
@@ -473,8 +558,128 @@ const SCRIPT: &str = r##"
     shadow.appendChild(style);
     shadow.appendChild(box);
 
+    list = document.createElement("div");
+    list.className = "list";
+    shadow.appendChild(list);
+
     return true;
   }
+
+  function pageUrl() {
+    return location.protocol === "http:" || location.protocol === "https:"
+      ? location.href
+      : "";
+  }
+
+  function clearList() {
+    bookmarkListOpen = false;
+    awaitingBookmarks = false;
+    selectedBookmark = 0;
+    if (list) {
+      list.style.display = "none";
+      list.textContent = "";
+    }
+    if (input) input.readOnly = false;
+  }
+
+  function showListMessage(text) {
+    if (!list) return;
+    list.textContent = "";
+    const message = document.createElement("div");
+    message.className = "empty";
+    message.textContent = text;
+    list.appendChild(message);
+    list.style.display = "block";
+  }
+
+  function updateSelection() {
+    if (!list) return;
+    const items = list.querySelectorAll(".item");
+    items.forEach(function (item, index) {
+      item.classList.toggle("selected", index === selectedBookmark);
+      if (index === selectedBookmark && typeof item.scrollIntoView === "function") {
+        item.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
+  function renderBookmarks() {
+    if (!list) return;
+    list.textContent = "";
+    if (bookmarks.length === 0) {
+      showListMessage("No hay marcadores guardados");
+      return;
+    }
+    if (selectedBookmark >= bookmarks.length) selectedBookmark = bookmarks.length - 1;
+    if (selectedBookmark < 0) selectedBookmark = 0;
+
+    bookmarks.forEach(function (bookmark, index) {
+      const item = document.createElement("div");
+      item.className = "item";
+
+      const title = document.createElement("div");
+      title.className = "item-title";
+      title.textContent = bookmark.title || bookmark.url;
+
+      const url = document.createElement("div");
+      url.className = "item-url";
+      url.textContent = bookmark.url;
+
+      item.appendChild(title);
+      item.appendChild(url);
+      item.addEventListener("click", function () {
+        openBookmark(index);
+      });
+      list.appendChild(item);
+    });
+
+    list.style.display = "block";
+    updateSelection();
+  }
+
+  function openBookmark(index) {
+    const bookmark = bookmarks[index];
+    if (!bookmark || typeof bookmark.url !== "string" || !bookmark.url) return;
+    const url = bookmark.url;
+    hide();
+    window.location.href = url;
+  }
+
+  function requestBookmarks() {
+    clearList();
+    bookmarkListOpen = true;
+    awaitingBookmarks = true;
+    if (input) input.readOnly = true;
+    showListMessage("Cargando marcadores...");
+    sendNative("bookmarks");
+  }
+
+  function saveBookmark() {
+    const url = location.href;
+    if (!/^https?:\/\//i.test(url)) return;
+    const title = (document.title || "").replace(/\s+/g, " ").trim();
+    sendNative("bookmark\n" + url + "\n" + title);
+  }
+
+  window.__omowserBookmarks = function (items) {
+    const parsed = [];
+    if (Array.isArray(items)) {
+      items.forEach(function (item) {
+        if (item && typeof item.url === "string" && item.url) {
+          parsed.push({
+            url: item.url,
+            title: typeof item.title === "string" && item.title ? item.title : item.url
+          });
+        }
+      });
+    }
+    bookmarks = parsed;
+    awaitingBookmarks = false;
+    if (open && bookmarkListOpen) {
+      selectedBookmark = 0;
+      renderBookmarks();
+    }
+  };
 
   function show() {
     if (!open) {
@@ -493,11 +698,9 @@ const SCRIPT: &str = r##"
     }
 
     open = true;
+    clearList();
     host.style.display = "block";
-    input.value =
-      location.protocol === "http:" || location.protocol === "https:"
-        ? location.href
-        : "";
+    input.value = pageUrl();
     input.focus();
     input.select();
   }
@@ -506,6 +709,7 @@ const SCRIPT: &str = r##"
     if (!open) return;
     open = false;
     pendingShow = false;
+    clearList();
     host.style.display = "none";
     input.value = "";
     input.blur();
@@ -536,6 +740,10 @@ const SCRIPT: &str = r##"
       hide();
       return;
     }
+    if (value.toLowerCase() === ":b") {
+      requestBookmarks();
+      return;
+    }
 
     const target = toUrl(value) || SEARCH_URL + encodeURIComponent(value);
 
@@ -546,11 +754,21 @@ const SCRIPT: &str = r##"
   function runShortcut(action) {
     if (action === "url") {
       if (open) {
+        if (bookmarkListOpen) {
+          clearList();
+          input.value = pageUrl();
+        }
+        input.readOnly = false;
         input.focus();
         input.select();
       } else {
         show();
       }
+      return;
+    }
+
+    if (action === "bookmark") {
+      saveBookmark();
       return;
     }
 
@@ -598,6 +816,29 @@ const SCRIPT: &str = r##"
 
     if (isOverlayEvent(event)) {
       event.stopImmediatePropagation();
+
+      if (bookmarkListOpen) {
+        event.preventDefault();
+        if (event.key === "ArrowDown") {
+          if (bookmarks.length > 0) {
+            selectedBookmark = (selectedBookmark + 1) % bookmarks.length;
+            updateSelection();
+          }
+        } else if (event.key === "ArrowUp") {
+          if (bookmarks.length > 0) {
+            selectedBookmark = (selectedBookmark - 1 + bookmarks.length) % bookmarks.length;
+            updateSelection();
+          }
+        } else if (event.key === "Enter") {
+          if (!awaitingBookmarks && bookmarks.length > 0) {
+            openBookmark(selectedBookmark);
+          }
+        } else if (event.key === "Escape") {
+          hide();
+        }
+        return;
+      }
+
       if (event.key === "Escape") {
         event.preventDefault();
         hide();
