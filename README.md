@@ -33,7 +33,9 @@ cargo build --release
 | `Ctrl+L` | Abrir overlay de URL o búsqueda |
 | `Enter` (en overlay) | Navegar a la URL o buscar en DuckDuckGo |
 | `Escape` (en overlay) | Cerrar overlay |
-| `Ctrl+L` y escribir `:b` | Listar marcadores (flechas, `Enter` para abrir, `Escape` para cerrar o clic) |
+| `Ctrl+L` y escribir `:b` | Listar marcadores (↑/↓, `Enter` para abrir, `Escape` para cerrar o clic) |
+| `→` (en la lista de marcadores) | Abrir el menú del marcador seleccionado (`Eliminar bookmark` / `Fijar bookmark` o `Desfijar bookmark`) |
+| `↑`/`↓`, `Enter`, `←`/`Escape` (en el menú) | Elegir una opción, ejecutarla o volver a la lista |
 | `Ctrl+D` | Guardar o actualizar la página actual en marcadores (muestra un aviso de 2 s) |
 | `Alt+Left` / `Alt+Right` | Atrás / adelante |
 | `Ctrl+R` | Recargar |
@@ -46,6 +48,8 @@ Reglas de navegación del overlay:
 - `localhost`, `127.x.x.x`, `0.0.0.0` y `[::1]` (con puerto y/o ruta opcionales) se abren por `http://`.
 - Si no contiene espacios y tiene un punto (p. ej. `github.com` o `example.com/ruta`), antepone `https://`.
 - En cualquier otro caso busca en DuckDuckGo.
+
+En la lista de marcadores, `→` abre un menú sobre la entrada seleccionada. `Eliminar bookmark` pide confirmación (`Cancelar` queda seleccionado por defecto); `Fijar bookmark` mueve el marcador al principio de la lista y, si ya estaba fijado, la opción pasa a ser `Desfijar bookmark`. Se pueden fijar varios marcadores: todos aparecen primero y el último fijado queda arriba. Al desfijar, el marcador pasa al comienzo de los no fijados.
 
 ## Pestañas e hibernación
 
@@ -67,11 +71,13 @@ Si la carpeta del ejecutable es de solo lectura (p. ej. `Program Files`), los da
 
 Reglas por archivo:
 
-- **`bookmarks.txt`**: se guarda en la carpeta de datos activa (portable o fallback). Formato de una línea por marcador:
+- **`bookmarks.txt`**: se guarda en la carpeta de datos activa (portable o fallback). Formato de una línea por marcador; los fijados llevan `# omowser:pinned` en la línea anterior:
   ```
   https://example.com/ | Título de la página
+  # omowser:pinned
+  https://fijado.example/ | Otro título
   ```
-  Se ignoran líneas vacías y las que empiezan con `#`. La escritura es atómica y recuperable: se escribe `bookmarks.txt.tmp` con `sync_all`, se renombra el principal a `bookmarks.txt.bak`, se renombra el temporal al principal y se borra el backup. Si al iniciar falta el principal, se recupera `bookmarks.txt.bak`. Las URLs deben ser `http://` o `https://` con host no vacío y sin `|`; el deduplicado compara esquema y autoridad en minúsculas conservando ruta, query y fragment.
+  Se ignoran líneas vacías y comentarios `#`, salvo `# omowser:pinned`, que marca el siguiente marcador como fijado. Al cargar, los fijados aparecen primero conservando su orden relativo; los archivos anteriores sin la marca se cargan como no fijados. La escritura es atómica y recuperable: se escribe `bookmarks.txt.tmp` con `sync_all`, se renombra el principal a `bookmarks.txt.bak`, se renombra el temporal al principal y se borra el backup. Si al iniciar falta el principal, se recupera `bookmarks.txt.bak`. Las URLs deben ser `http://` o `https://` con host no vacío y sin `|`; el deduplicado compara esquema y autoridad en minúsculas conservando ruta, query y fragment.
 - **`blocklist.txt`**: se busca primero junto al ejecutable (modo portable) y luego en la carpeta de datos. Un dominio por línea; se ignoran líneas vacías y comentarios `#`; admite prefijos `*.`, `.`, `||` y `http(s)://`. Bloquea el dominio y sus subdominios (respuesta HTTP 403 antes de descargar). Si el archivo no existe o está vacío no se instala el interceptor. Al abrir una pestaña nueva se comprueba si cambió el archivo y se recarga; las pestañas existentes conservan su lista hasta que su WebView se recree (hibernación o reapertura).
 - **`config.txt`**: se busca primero junto al ejecutable y luego en la carpeta de datos. Formato `clave=valor`; actualmente:
   ```
@@ -82,7 +88,7 @@ Reglas por archivo:
 
 ## Seguridad y robustez
 
-- El IPC nativo que recibe atajos y marcadores valida el `id` de la pestaña y la URL del documento remitente (`source`): solo se aceptan mensajes de la pestaña activa y de su documento principal, no de iframes ni de URLs arbitrarias.
+- El IPC nativo que recibe atajos y acciones de marcadores valida el `id` de la pestaña y la URL del documento remitente (`source`): solo se aceptan mensajes de la pestaña activa y de su documento principal, no de iframes ni de URLs arbitrarias. Las acciones de eliminar/fijar resuelven el marcador por URL canónica en el almacenamiento nativo, sin confiar en índices ni títulos enviados por la página.
 - El overlay y los avisos usan shadow DOM cerrado y estilos mediante `CSSStyleSheet`/`adoptedStyleSheets` con fallback a `<style>`, para funcionar en sitios con CSP estricta.
 - `[profile.release]` usa optimización por tamaño (`opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"`, `codegen-units = 1`).
 

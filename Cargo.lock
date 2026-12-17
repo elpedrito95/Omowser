@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "omowser"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "tao",
  "webview2-com",

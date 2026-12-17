@@ -6,11 +6,16 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Marcador individual persistido como `URL | Título`.
+/// Comentario que precede a un marcador fijado en `bookmarks.txt`.
+const PINNED_MARKER: &str = "# omowser:pinned";
+
+/// Marcador individual persistido como `URL | Título`, precedido por
+/// `PINNED_MARKER` cuando está fijado.
 #[derive(Clone)]
 struct Bookmark {
     url: String,
     title: String,
+    pinned: bool,
 }
 
 /// Resultado de intentar guardar un marcador.
@@ -20,6 +25,24 @@ pub enum BookmarkOutcome {
     Updated,
     Unchanged,
     Rejected,
+}
+
+/// Resultado de fijar, desfijar o eliminar un marcador.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookmarkEditOutcome {
+    Deleted,
+    Pinned,
+    Unpinned,
+    Unchanged,
+    NotFound,
+    Rejected,
+}
+
+/// Cambio aplicado a un marcador y URL que debe quedar seleccionada en el overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookmarkEditResult {
+    pub outcome: BookmarkEditOutcome,
+    pub selected_url: Option<String>,
 }
 
 /// Persistencia local de marcadores en `bookmarks.txt` dentro de `data_dir()`.
@@ -158,7 +181,11 @@ impl Storage {
                 Ok(BookmarkOutcome::Updated)
             }
             None => {
-                self.bookmarks.push(Bookmark { url, title });
+                self.bookmarks.push(Bookmark {
+                    url,
+                    title,
+                    pinned: false,
+                });
                 if let Err(err) = self.persist() {
                     self.bookmarks.pop();
                     return Err(err);
@@ -166,6 +193,97 @@ impl Storage {
                 Ok(BookmarkOutcome::Added)
             }
         }
+    }
+
+    /// Elimina el marcador con esa URL canónica y devuelve el que queda
+    /// seleccionado: el que ocupa su lugar o el anterior si era el último.
+    pub fn remove_bookmark(&mut self, url: &str) -> io::Result<BookmarkEditResult> {
+        let Some(url) = normalize_url(url) else {
+            return Ok(BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Rejected,
+                selected_url: None,
+            });
+        };
+        let key = canonical_url(&url);
+        let Some(index) = self
+            .bookmarks
+            .iter()
+            .position(|bookmark| canonical_url(&bookmark.url) == key)
+        else {
+            return Ok(BookmarkEditResult {
+                outcome: BookmarkEditOutcome::NotFound,
+                selected_url: None,
+            });
+        };
+
+        let removed = self.bookmarks.remove(index);
+        if let Err(err) = self.persist() {
+            self.bookmarks.insert(index, removed);
+            return Err(err);
+        }
+        let selected_url = self
+            .bookmarks
+            .get(index)
+            .or_else(|| self.bookmarks.last())
+            .map(|bookmark| bookmark.url.clone());
+        Ok(BookmarkEditResult {
+            outcome: BookmarkEditOutcome::Deleted,
+            selected_url,
+        })
+    }
+
+    /// Fija un marcador en la primera posición o lo desfija al comienzo de
+    /// los no fijados. Persiste el nuevo orden antes de confirmar el cambio.
+    pub fn set_pinned(&mut self, url: &str, pinned: bool) -> io::Result<BookmarkEditResult> {
+        let Some(url) = normalize_url(url) else {
+            return Ok(BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Rejected,
+                selected_url: None,
+            });
+        };
+        let key = canonical_url(&url);
+        let Some(index) = self
+            .bookmarks
+            .iter()
+            .position(|bookmark| canonical_url(&bookmark.url) == key)
+        else {
+            return Ok(BookmarkEditResult {
+                outcome: BookmarkEditOutcome::NotFound,
+                selected_url: None,
+            });
+        };
+        if self.bookmarks[index].pinned == pinned {
+            return Ok(BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Unchanged,
+                selected_url: Some(self.bookmarks[index].url.clone()),
+            });
+        }
+
+        let mut bookmark = self.bookmarks.remove(index);
+        bookmark.pinned = pinned;
+        let target = if pinned {
+            0
+        } else {
+            self.bookmarks
+                .iter()
+                .filter(|bookmark| bookmark.pinned)
+                .count()
+        };
+        self.bookmarks.insert(target, bookmark);
+        if let Err(err) = self.persist() {
+            let mut bookmark = self.bookmarks.remove(target);
+            bookmark.pinned = !pinned;
+            self.bookmarks.insert(index, bookmark);
+            return Err(err);
+        }
+        Ok(BookmarkEditResult {
+            outcome: if pinned {
+                BookmarkEditOutcome::Pinned
+            } else {
+                BookmarkEditOutcome::Unpinned
+            },
+            selected_url: Some(self.bookmarks[target].url.clone()),
+        })
     }
 
     fn persist(&self) -> io::Result<()> {
@@ -188,11 +306,21 @@ impl Storage {
             push_json_string(&mut out, &bookmark.url);
             out.push_str("\",\"title\":\"");
             push_json_string(&mut out, &bookmark.title);
-            out.push_str("\"}");
+            out.push_str("\",\"pinned\":");
+            out.push_str(if bookmark.pinned { "true" } else { "false" });
+            out.push('}');
         }
         out.push(']');
         out
     }
+}
+
+/// Devuelve `value` como literal de cadena JSON.
+pub fn json_string(value: &str) -> String {
+    let mut out = String::from("\"");
+    push_json_string(&mut out, value);
+    out.push('"');
+    out
 }
 
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
@@ -239,10 +367,18 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 fn parse_bookmarks(contents: &str) -> Vec<Bookmark> {
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
     let mut bookmarks: Vec<Bookmark> = Vec::new();
+    let mut pending_pinned = false;
 
     for line in contents.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        if line.is_empty() {
+            continue;
+        }
+        if line == PINNED_MARKER {
+            pending_pinned = true;
+            continue;
+        }
+        if line.starts_with('#') {
             continue;
         }
 
@@ -254,23 +390,34 @@ fn parse_bookmarks(contents: &str) -> Vec<Bookmark> {
             continue;
         };
         let title = normalize_title(title, &url);
+        let pinned = pending_pinned;
+        pending_pinned = false;
         let key = canonical_url(&url);
 
         match bookmarks
             .iter_mut()
             .find(|bookmark| canonical_url(&bookmark.url) == key)
         {
-            Some(existing) => existing.title = title,
-            None => bookmarks.push(Bookmark { url, title }),
+            Some(existing) => {
+                existing.title = title;
+                existing.pinned = pinned;
+            }
+            None => bookmarks.push(Bookmark { url, title, pinned }),
         }
     }
 
+    // Invariante de la lista: los fijados siempre van primero, en orden estable.
+    bookmarks.sort_by_key(|bookmark| !bookmark.pinned);
     bookmarks
 }
 
 fn serialize_bookmarks(bookmarks: &[Bookmark]) -> String {
     let mut out = String::new();
     for bookmark in bookmarks {
+        if bookmark.pinned {
+            out.push_str(PINNED_MARKER);
+            out.push('\n');
+        }
         out.push_str(&bookmark.url);
         out.push_str(" | ");
         out.push_str(&bookmark.title);
@@ -392,8 +539,56 @@ mod tests {
         assert_eq!(bookmarks.len(), 2);
         assert_eq!(bookmarks[0].url, "https://a.test");
         assert_eq!(bookmarks[0].title, "Nuevo A");
+        assert!(!bookmarks[0].pinned);
         assert_eq!(bookmarks[1].url, "https://b.test/x");
         assert_eq!(bookmarks[1].title, "B | con pipe");
+        assert!(!bookmarks[1].pinned);
+    }
+
+    #[test]
+    fn carga_fijados_primero_y_omite_marca_huerfana() {
+        let bookmarks = parse_bookmarks(
+            "https://u1.test | U1\n\
+             # omowser:pinned\n\
+             https://p1.test | P1 | con pipe\n\
+             # omowser:pinned\n\
+             https://p2.test | P2\n\
+             https://u2.test | U2\n\
+             # omowser:pinned\n",
+        );
+        let urls_and_state: Vec<_> = bookmarks
+            .iter()
+            .map(|bookmark| (bookmark.url.as_str(), bookmark.pinned))
+            .collect();
+        assert_eq!(
+            urls_and_state,
+            vec![
+                ("https://p1.test", true),
+                ("https://p2.test", true),
+                ("https://u1.test", false),
+                ("https://u2.test", false),
+            ]
+        );
+        assert_eq!(bookmarks[0].title, "P1 | con pipe");
+    }
+
+    #[test]
+    fn duplicado_mas_reciente_actualiza_estado_fijado() {
+        let bookmarks = parse_bookmarks(
+            "# omowser:pinned\n\
+             https://a.test | Fijado\n\
+             https://a.test | Sin fijar\n\
+             https://b.test | B\n\
+             # omowser:pinned\n\
+             https://b.test | B fijado\n",
+        );
+        assert_eq!(bookmarks.len(), 2);
+        assert_eq!(bookmarks[0].url, "https://b.test");
+        assert_eq!(bookmarks[0].title, "B fijado");
+        assert!(bookmarks[0].pinned);
+        assert_eq!(bookmarks[1].url, "https://a.test");
+        assert_eq!(bookmarks[1].title, "Sin fijar");
+        assert!(!bookmarks[1].pinned);
     }
 
     #[test]
@@ -418,7 +613,7 @@ mod tests {
         assert_eq!(reloaded.to_json(), storage.to_json());
         assert_eq!(
             reloaded.to_json(),
-            "[{\"url\":\"https://example.com/a?b=1\",\"title\":\"Ejemplo con salto\"}]"
+            "[{\"url\":\"https://example.com/a?b=1\",\"title\":\"Ejemplo con salto\",\"pinned\":false}]"
         );
 
         // Misma URL y mismo título: no reescribe ni duplica.
@@ -449,7 +644,7 @@ mod tests {
         );
         assert_eq!(
             reloaded.to_json(),
-            "[{\"url\":\"https://example.com/a?b=1\",\"title\":\"Otro\"},{\"url\":\"https://example.com/\",\"title\":\"https://example.com/\"}]"
+            "[{\"url\":\"https://example.com/a?b=1\",\"title\":\"Otro\",\"pinned\":false},{\"url\":\"https://example.com/\",\"title\":\"https://example.com/\",\"pinned\":false}]"
         );
 
         let _ = fs::remove_file(&path);
@@ -507,7 +702,7 @@ mod tests {
         );
         assert_eq!(
             storage.to_json(),
-            "[{\"url\":\"HTTPS://Example.com/a\",\"title\":\"Segundo\"}]"
+            "[{\"url\":\"HTTPS://Example.com/a\",\"title\":\"Segundo\",\"pinned\":false}]"
         );
 
         // Ruta/query/fragment distinguen mayúsculas.
@@ -542,13 +737,203 @@ mod tests {
         let storage = Storage::from_file(&path);
         assert_eq!(
             storage.to_json(),
-            "[{\"url\":\"https://recuperado.test\",\"title\":\"Desde backup\"}]"
+            "[{\"url\":\"https://recuperado.test\",\"title\":\"Desde backup\",\"pinned\":false}]"
         );
         assert!(path.exists());
         assert!(!bak.exists());
         assert!(!tmp.exists());
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fijar_y_desfijar_reordena_y_persiste() {
+        let path = temp_path("pin");
+        let _ = fs::remove_file(&path);
+        let mut storage = Storage::from_file(&path);
+        for (url, title) in [
+            ("https://a.test", "A"),
+            ("https://b.test", "B"),
+            ("https://c.test", "C"),
+        ] {
+            assert_eq!(
+                storage.add_bookmark(url, title).unwrap(),
+                BookmarkOutcome::Added
+            );
+        }
+
+        assert_eq!(
+            storage.set_pinned("https://b.test", true).unwrap(),
+            BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Pinned,
+                selected_url: Some("https://b.test".to_string()),
+            }
+        );
+        assert_eq!(
+            storage.set_pinned("https://c.test", true).unwrap(),
+            BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Pinned,
+                selected_url: Some("https://c.test".to_string()),
+            }
+        );
+        assert_eq!(
+            storage.to_json(),
+            "[{\"url\":\"https://c.test\",\"title\":\"C\",\"pinned\":true},{\"url\":\"https://b.test\",\"title\":\"B\",\"pinned\":true},{\"url\":\"https://a.test\",\"title\":\"A\",\"pinned\":false}]"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# omowser:pinned\nhttps://c.test | C\n# omowser:pinned\nhttps://b.test | B\nhttps://a.test | A\n"
+        );
+        assert_eq!(
+            storage.set_pinned("https://c.test", true).unwrap(),
+            BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Unchanged,
+                selected_url: Some("https://c.test".to_string()),
+            }
+        );
+
+        let mut reloaded = Storage::from_file(&path);
+        assert_eq!(reloaded.to_json(), storage.to_json());
+        assert_eq!(
+            reloaded.set_pinned("https://c.test", false).unwrap(),
+            BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Unpinned,
+                selected_url: Some("https://c.test".to_string()),
+            }
+        );
+        assert_eq!(
+            reloaded.to_json(),
+            "[{\"url\":\"https://b.test\",\"title\":\"B\",\"pinned\":true},{\"url\":\"https://c.test\",\"title\":\"C\",\"pinned\":false},{\"url\":\"https://a.test\",\"title\":\"A\",\"pinned\":false}]"
+        );
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn actualizar_titulo_conserva_fijado_y_orden() {
+        let path = temp_path("pin-update");
+        let _ = fs::remove_file(&path);
+        let mut storage = Storage::from_file(&path);
+        assert_eq!(
+            storage.add_bookmark("https://a.test", "A").unwrap(),
+            BookmarkOutcome::Added
+        );
+        assert_eq!(
+            storage.add_bookmark("https://b.test", "B").unwrap(),
+            BookmarkOutcome::Added
+        );
+        assert_eq!(
+            storage.set_pinned("https://b.test", true).unwrap().outcome,
+            BookmarkEditOutcome::Pinned
+        );
+        assert_eq!(
+            storage
+                .add_bookmark("https://b.test", "B actualizado")
+                .unwrap(),
+            BookmarkOutcome::Updated
+        );
+        assert_eq!(
+            storage.add_bookmark("https://c.test", "C").unwrap(),
+            BookmarkOutcome::Added
+        );
+        assert_eq!(
+            storage.to_json(),
+            "[{\"url\":\"https://b.test\",\"title\":\"B actualizado\",\"pinned\":true},{\"url\":\"https://a.test\",\"title\":\"A\",\"pinned\":false},{\"url\":\"https://c.test\",\"title\":\"C\",\"pinned\":false}]"
+        );
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn eliminar_marcador_actualiza_lista_y_seleccion() {
+        let path = temp_path("remove");
+        let _ = fs::remove_file(&path);
+        let mut storage = Storage::from_file(&path);
+        for (url, title) in [
+            ("https://a.test", "A"),
+            ("https://b.test", "B"),
+            ("https://c.test", "C"),
+        ] {
+            assert_eq!(
+                storage.add_bookmark(url, title).unwrap(),
+                BookmarkOutcome::Added
+            );
+        }
+
+        assert_eq!(
+            storage.remove_bookmark("https://b.test").unwrap(),
+            BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Deleted,
+                selected_url: Some("https://c.test".to_string()),
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "https://a.test | A\nhttps://c.test | C\n"
+        );
+        assert_eq!(
+            storage.remove_bookmark("https://c.test").unwrap(),
+            BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Deleted,
+                selected_url: Some("https://a.test".to_string()),
+            }
+        );
+        assert_eq!(
+            storage.remove_bookmark("https://no-existe.test").unwrap(),
+            BookmarkEditResult {
+                outcome: BookmarkEditOutcome::NotFound,
+                selected_url: None,
+            }
+        );
+        assert_eq!(
+            storage.remove_bookmark("about:blank").unwrap(),
+            BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Rejected,
+                selected_url: None,
+            }
+        );
+        assert_eq!(
+            storage.remove_bookmark("https://a.test").unwrap(),
+            BookmarkEditResult {
+                outcome: BookmarkEditOutcome::Deleted,
+                selected_url: None,
+            }
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+        assert_eq!(Storage::from_file(&path).to_json(), "[]");
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fallo_de_escritura_revierte_cambios() {
+        let blocker = temp_path("blocker");
+        let _ = fs::remove_file(&blocker);
+        fs::write(&blocker, "archivo, no carpeta").unwrap();
+        let path = blocker.join("bookmarks.txt");
+        let mut storage = Storage {
+            path,
+            bookmarks: vec![
+                Bookmark {
+                    url: "https://a.test".to_string(),
+                    title: "A".to_string(),
+                    pinned: true,
+                },
+                Bookmark {
+                    url: "https://b.test".to_string(),
+                    title: "B".to_string(),
+                    pinned: false,
+                },
+            ],
+        };
+        let before = storage.to_json();
+
+        assert!(storage.set_pinned("https://b.test", true).is_err());
+        assert_eq!(storage.to_json(), before);
+        assert!(storage.remove_bookmark("https://a.test").is_err());
+        assert_eq!(storage.to_json(), before);
+
+        let _ = fs::remove_file(&blocker);
     }
 
     #[test]
@@ -559,16 +944,19 @@ mod tests {
                 Bookmark {
                     url: "https://e.test/\"x\"\\y".to_string(),
                     title: "linea1\nlinea2\t\u{0001}\u{2028}".to_string(),
+                    pinned: true,
                 },
                 Bookmark {
                     url: "https://e.test/2".to_string(),
                     title: "normal".to_string(),
+                    pinned: false,
                 },
             ],
         };
         assert_eq!(
             storage.to_json(),
-            "[{\"url\":\"https://e.test/\\\"x\\\"\\\\y\",\"title\":\"linea1\\nlinea2\\t\\u0001\\u2028\"},{\"url\":\"https://e.test/2\",\"title\":\"normal\"}]"
+            "[{\"url\":\"https://e.test/\\\"x\\\"\\\\y\",\"title\":\"linea1\\nlinea2\\t\\u0001\\u2028\",\"pinned\":true},{\"url\":\"https://e.test/2\",\"title\":\"normal\",\"pinned\":false}]"
         );
+        assert_eq!(json_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
     }
 }

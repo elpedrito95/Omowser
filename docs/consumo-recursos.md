@@ -242,6 +242,30 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 
 - **Tamaño de ejecutables:** `target\release\omowser.exe` final: 519.168 bytes (0,50 MB). Con el mismo código y el perfil release anterior (`opt-level = "z"`, `lto = true`, `strip = true` sin `panic = "abort"` ni `codegen-units = 1`) medía 706.560 bytes; agregar `panic = "abort"` y `codegen-units = 1` redujo ~26,5 % el ejecutable.
 
+## Versión 1.1.0 — Eliminar y fijar marcadores
+
+- **Fecha/hora:** 2026-12-17 16:20:40
+- **Código:** menú de marcador en el overlay (`→` sobre la entrada seleccionada) con `Eliminar bookmark` (confirmación con `Cancelar` por defecto) y `Fijar bookmark`/`Desfijar bookmark`; persistencia del estado fijado con `# omowser:pinned` en `bookmarks.txt` (compatible con archivos v1.0); fijados primero y último fijado arriba; IPC validado para `bookmark-delete` y `bookmark-pin` con respuesta nativa de lista/selección/aviso y rollback en memoria ante fallo de escritura.
+- **Escenario:** build `target\release\omowser.exe`, app abierta con `https://duckduckgo.com`, sin interacción, con `target\release\bookmarks.txt` de 2 entradas (1 fijada) y la `blocklist.txt` existente cargados al inicio, usando el perfil portable existente.
+
+| Métrica | Valor |
+|---|---:|
+| CPU app (% total, 8 lógicos) | 0,32 % |
+| CPU app (% de un núcleo) | 2,54 % |
+| CPU sistema línea base | 28,00 % |
+| CPU sistema promedio durante muestra | 17,87 % |
+| Working Set promedio (app + WebView2) | 418,5 MB |
+| Working Set máximo | 421,7 MB |
+| Private Bytes promedio | 241,9 MB |
+| Private Bytes máximo | 243,8 MB |
+| Procesos (app + WebView2) | 7 |
+| Working Set solo proceso `omowser` | 20,2 MB |
+| Private Bytes solo proceso `omowser` | 3,4 MB |
+| RAM libre antes de lanzar | 1829,9 MB |
+| RAM libre después de medir | 1644,7 MB |
+
+- **Tamaño de ejecutables:** `target\release\omowser.exe`: 537.088 bytes (0,51 MB), +17.920 bytes (+3,5 %) respecto de los 519.168 bytes de la v1.0.
+
 ## Observaciones
 
 - La etapa 2 no incrementó el consumo de forma medible: las diferencias están dentro de la variación normal entre corridas (caché de WebView2, red y carga del sistema).
@@ -263,4 +287,7 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 - **Etapa 7:** el consumo se mantiene dentro de la variación entre corridas (418,3 MB Working Set / 233,0 MB Private Bytes / 7 procesos / 0,48 % CPU total) y el proceso propio `omowser` sigue en ~20 MB / 3,4 MB; no hay procesos adicionales ni overhead medible por la validación IPC, la recarga de blocklist ni la consulta de audio (solo se ejecuta al vencer el timeout de hibernación).
 - **Etapa 7:** el perfil release final queda en 519.168 bytes (0,50 MB), un 26,5 % menos que los 706.560 bytes del mismo código con el perfil release de la etapa 6.
 - **Etapa 7:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (14/14) y `cargo build --release` en verde. Verificación manual realizada por el usuario; etapa cerrada con el tag `v0.7-etapa7`.
+- **Versión 1.1.0:** el consumo se mantiene dentro de la variación entre corridas (418,5 MB Working Set / 241,9 MB Private Bytes / 7 procesos / 0,32 % CPU total) y el proceso propio `omowser` sigue en ~20 MB / 3,4 MB; no hay procesos adicionales ni overhead medible por el menú de marcadores, la confirmación de borrado ni las nuevas acciones IPC.
+- **Versión 1.1.0:** el ejecutable release queda en 537.088 bytes (0,51 MB), +17.920 bytes (+3,5 %) respecto de la v1.0 por la lógica de fijado/eliminación, el menú del overlay y el parser IPC.
+- **Versión 1.1.0:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (21/21) y `cargo build --release` en verde. Verificación manual realizada por el usuario; versión cerrada con el tag `v1.1.0`.
 - **Fin de la hoja de ruta:** todas las etapas están implementadas; las próximas secciones, si las hay, se agregan a este archivo con el mismo formato.

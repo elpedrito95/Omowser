@@ -1,5 +1,7 @@
 # PLAN.md — Hoja de ruta
 
+> Las secciones de Etapas 1–7 se conservan como histórico. Desde la versión `1.1.0` el trabajo se identifica únicamente por número de versión.
+
 ## Etapa 1 — Ventana mínima (`v0.1-etapa1`)
 - Inicializar proyecto Rust con `cargo init`.
 - Configurar `Cargo.toml` con `tao` y `wry`.
@@ -142,3 +144,73 @@
 - [ ] Overlay en un sitio con CSP estricto.
 - [ ] Modo portable y modo solo lectura (fallback a `%LOCALAPPDATA%`).
 - [ ] Recarga de blocklist sin reiniciar.
+
+## Versión 1.1.0 — Eliminar y fijar marcadores
+
+- **Origen:** mejora solicitada por el usuario después del cierre formal de v1.0 (commit `3c88c0a`, tag `v1.0`). Esta versión se identifica únicamente por su número: **`1.1.0`**, con tag de cierre **`v1.1.0`**.
+- **Estado:** planificada, sin implementar. No empezar hasta que el usuario lo confirme explícitamente.
+- **Reglas:** respetar `AGENTS.md` (una versión por vez, sin dependencias nuevas ni frameworks web, sin commit/tag/push hasta que el usuario pruebe personalmente cada funcionalidad). Mantener CSP estricta, IPC validado y escritura atómica.
+
+### Decisiones acordadas
+- Se pueden fijar varios marcadores. Todos aparecen primero y, entre los fijados, el último fijado queda arriba.
+- Sobre un marcador fijado, el menú ofrece `Desfijar bookmark` en lugar de `Fijar bookmark`.
+- Eliminar un marcador siempre pide confirmación.
+
+### Modelo y persistencia (`src/storage.rs`)
+- [ ] Agregar `pinned: bool` a `Bookmark`. El orden del `Vec<Bookmark>` debe coincidir con el orden visible.
+- [ ] Persistir el estado fijado en `bookmarks.txt` con una línea especial inmediatamente anterior al marcador:
+  ```text
+  https://ejemplo.com/ | Normal
+  # omowser:pinned
+  https://fijado.test/ | Fijado
+  ```
+  Las versiones anteriores ignoran el comentario y leen el marcador; los archivos existentes se cargan como no fijados. Los títulos con `|` siguen funcionando sin ambigüedad.
+- [ ] Al cargar, aplicar la marca al siguiente marcador y dejar los fijados primero con orden relativo estable. El deduplicado mantiene la regla actual: la última aparición define título y estado fijado.
+- [ ] Fijar: marcar `pinned = true` y mover el marcador a la posición 0. Desfijar: marcar `pinned = false` y moverlo a la primera posición de los no fijados. Ambas operaciones buscan por URL canónica.
+- [ ] Eliminar: quitar el marcador buscado por URL canónica.
+- [ ] Reutilizar la escritura atómica y recuperable existente; si falla, revertir el cambio en memoria. `Ctrl+D` sigue actualizando solo el título sin cambiar estado fijado ni orden.
+- [ ] Incluir `pinned` en `to_json()`.
+- [ ] Tests: carga de archivo v1 sin marcas; roundtrip con `# omowser:pinned`, títulos con `|` y recuperación desde `.bak`; fijar dos marcadores y comprobar que el último queda arriba; desfijar y comprobar la primera posición de los no fijados; eliminar existente/inexistente y URL inválida; `Ctrl+D` conserva el estado fijado; JSON con `pinned`.
+
+### Acciones nativas e IPC (`src/tabs.rs`)
+- [ ] Agregar un evento de acciones de marcador con dos operaciones: eliminar y establecer fijado (`true`/`false`).
+- [ ] Mensajes del overlay:
+  - `bookmark-delete\n<url>`
+  - `bookmark-pin\n<url>\n<0|1>`
+- [ ] Enviar el estado deseado (fijar/desfijar), no un toggle, para que repetir una acción no la invierta.
+- [ ] Validar igual que `Bookmarks`: pestaña activa y documento principal coincidente (`active_document_matches`). Resolver el marcador por URL canónica en `Storage`; no confiar en índices ni títulos de la página.
+- [ ] Responder en una sola llamada al script con la lista actualizada y ordenada, la URL que debe quedar seleccionada y el resultado/aviso. Para eliminar, seleccionar el marcador que ocupa ese índice o el anterior si se borró el último; para fijar/desfijar, seguir al mismo marcador.
+- [ ] Avisos: `Marcador fijado`, `Marcador desfijado`, `Marcador eliminado` y sus equivalentes de error. Un fallo de persistencia deja la lista intacta.
+- [ ] Extraer el parser de mensajes IPC y agregar tests para acciones válidas, mensajes incompletos y estado de fijado inválido.
+- **Aceptación:** las acciones solo se aceptan desde el documento principal de la pestaña activa; la lista visible siempre refleja el estado real de `Storage`.
+
+### Menú en el overlay (`SCRIPT` de `src/tabs.rs`)
+- [ ] Con `:b`, mantener ↑/↓ para recorrer marcadores y `Enter` para abrir. Con la lista cargada y no vacía, `→` sobre la fila seleccionada abre un menú junto a ella.
+- [ ] Opciones del menú, en este orden: `Eliminar bookmark` y `Fijar bookmark`/`Desfijar bookmark`. En el menú, ↑/↓ cambian de opción, `Enter` ejecuta, `←` o `Escape` lo cierran y vuelven a la lista conservando la selección; los clics también funcionan.
+- [ ] Al elegir eliminar, mostrar confirmación con `Cancelar` seleccionado por defecto y `Eliminar` como opción destructiva. `←`/`Escape` o `Cancelar` vuelven al menú; confirmar envía la acción.
+- [ ] Mientras el menú está abierto, consumir el teclado sin mover la selección de la lista y sin cerrar el overlay con `Escape`. `Ctrl+L`, el resto de atajos y el cierre del overlay deben limpiar el estado del menú.
+- [ ] Bloquear nuevas acciones mientras se espera la respuesta nativa para evitar dobles pulsaciones. Si la operación tiene éxito, cerrar el menú, actualizar la lista y mostrar el aviso; si falla, mantener la lista y mostrar el error.
+- [ ] Mostrar un indicador visual discreto (por ejemplo `★`) en los marcadores fijados.
+- [ ] Construir el menú dentro del shadow root existente, sin `innerHTML` y con estilos por `CSSStyleSheet`. Colocarlo fuera de `.list` para que no lo recorte el scroll y cerrarlo si la lista se desplaza o cambia el tamaño de la ventana.
+- **Aceptación:** el menú y la confirmación funcionan solo con teclado y también con clic; nunca se ejecuta una acción accidental desde la barra de URL ni desde la página.
+
+### Verificación, documentación y cierre
+- [ ] Actualizar `README.md`: atajos de `:b` (`→`, menú, confirmación de borrado, fijar/desfijar), orden de fijados y marca `# omowser:pinned` en `bookmarks.txt`.
+- [ ] Verificar con `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release` y una prueba de ejecución con `cargo run --release`.
+- [ ] Al cerrar, solo tras la confirmación del usuario: actualizar `STATUS.md` y `docs/consumo-recursos.md`, llevar `Cargo.toml`/`Cargo.lock` a `1.1.0`, hacer commit y crear el tag `v1.1.0`; luego `git push && git push --tags`.
+
+### Orden sugerido
+1. Modelo, formato y tests de `Storage`.
+2. IPC, respuestas nativas y tests de parser.
+3. Menú, confirmación y refresco de la lista en el overlay.
+4. Documentación, verificación manual del usuario y cierre.
+
+### Verificación manual del usuario (antes de commit/tag)
+- [ ] `Ctrl+L` + `:b`: ↑/↓ recorren la lista y `→` abre el menú junto al marcador seleccionado.
+- [ ] En el menú, ↑/↓, `Enter`, `←`, `Escape` y clic funcionan sin mover la selección de la lista.
+- [ ] Eliminar pide confirmación, `Cancelar`/`Escape` no borra y `Eliminar` borra y actualiza la lista; probar primero, intermedio, último y único marcador.
+- [ ] Fijar sube el marcador arriba con indicador; fijar un segundo deja el más reciente primero; desfijar lo quita de los fijados y lo deja al comienzo de los no fijados.
+- [ ] Un marcador fijado muestra `Desfijar bookmark` en el menú.
+- [ ] El orden y las marcas persisten tras reiniciar; `Ctrl+D` actualiza el título sin alterarlos.
+- [ ] Un `bookmarks.txt` existente de v1.0 se carga sin perder marcadores.
+- [ ] Atajos existentes, clic en marcadores, ventanas con CSP estricta y rendimiento general sin regresiones.

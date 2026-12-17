@@ -16,7 +16,7 @@ use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, W
 
 use crate::{
     blocker::Blocker,
-    storage::{BookmarkOutcome, Storage},
+    storage::{BookmarkEditOutcome, BookmarkOutcome, Storage, json_string},
 };
 
 const START_URL: &str = "https://duckduckgo.com";
@@ -48,6 +48,59 @@ impl Shortcut {
     }
 }
 
+/// Acción del menú de marcadores ejecutada desde el overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookmarkAction {
+    Delete,
+    SetPinned(bool),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum IpcMessage {
+    Shortcut(Shortcut),
+    Bookmark { url: String, title: String },
+    Bookmarks,
+    BookmarkAction { url: String, action: BookmarkAction },
+}
+
+fn parse_ipc_message(raw: &str) -> Option<IpcMessage> {
+    if raw == "bookmarks" {
+        return Some(IpcMessage::Bookmarks);
+    }
+    if let Some(rest) = raw.strip_prefix("bookmark\n") {
+        let (url, title) = rest.split_once('\n').unwrap_or((rest, ""));
+        return Some(IpcMessage::Bookmark {
+            url: url.to_string(),
+            title: title.to_string(),
+        });
+    }
+    if let Some(url) = raw.strip_prefix("bookmark-delete\n") {
+        if url.is_empty() || url.contains('\n') || url.contains('\r') {
+            return None;
+        }
+        return Some(IpcMessage::BookmarkAction {
+            url: url.to_string(),
+            action: BookmarkAction::Delete,
+        });
+    }
+    if let Some(rest) = raw.strip_prefix("bookmark-pin\n") {
+        let (url, state) = rest.split_once('\n')?;
+        if url.is_empty() || url.contains('\r') {
+            return None;
+        }
+        let pinned = match state {
+            "1" => true,
+            "0" => false,
+            _ => return None,
+        };
+        return Some(IpcMessage::BookmarkAction {
+            url: url.to_string(),
+            action: BookmarkAction::SetPinned(pinned),
+        });
+    }
+    Shortcut::parse(raw).map(IpcMessage::Shortcut)
+}
+
 /// Eventos que los WebViews envían al bucle de eventos.
 #[derive(Debug)]
 pub enum Event {
@@ -65,6 +118,12 @@ pub enum Event {
         source: String,
         url: String,
         title: String,
+    },
+    BookmarkAction {
+        id: usize,
+        source: String,
+        url: String,
+        action: BookmarkAction,
     },
     Bookmarks {
         id: usize,
@@ -191,6 +250,71 @@ impl Browser {
                 self.show_toast(id, message);
                 true
             }
+            Event::BookmarkAction {
+                id,
+                source,
+                url,
+                action,
+            } => {
+                if !self.active_document_matches(id, &source) {
+                    return true;
+                }
+                let requested_url = url;
+                let (ok, selected_url, message) = match action {
+                    BookmarkAction::Delete => match self.storage.remove_bookmark(&requested_url) {
+                        Ok(result) => {
+                            let ok = result.outcome == BookmarkEditOutcome::Deleted;
+                            let selected_url = if ok {
+                                result.selected_url
+                            } else {
+                                Some(requested_url.clone())
+                            };
+                            let message = if ok {
+                                "Marcador eliminado"
+                            } else {
+                                "No se pudo eliminar el marcador"
+                            };
+                            (ok, selected_url, message)
+                        }
+                        Err(err) => {
+                            eprintln!("No se pudo eliminar el marcador: {err}");
+                            (
+                                false,
+                                Some(requested_url.clone()),
+                                "No se pudo eliminar el marcador",
+                            )
+                        }
+                    },
+                    BookmarkAction::SetPinned(pinned) => {
+                        let error_message = if pinned {
+                            "No se pudo fijar el marcador"
+                        } else {
+                            "No se pudo desfijar el marcador"
+                        };
+                        match self.storage.set_pinned(&requested_url, pinned) {
+                            Ok(result) => match result.outcome {
+                                BookmarkEditOutcome::Pinned
+                                | BookmarkEditOutcome::Unpinned
+                                | BookmarkEditOutcome::Unchanged => {
+                                    let message = if pinned {
+                                        "Marcador fijado"
+                                    } else {
+                                        "Marcador desfijado"
+                                    };
+                                    (true, result.selected_url, message)
+                                }
+                                _ => (false, Some(requested_url.clone()), error_message),
+                            },
+                            Err(err) => {
+                                eprintln!("{error_message}: {err}");
+                                (false, Some(requested_url.clone()), error_message)
+                            }
+                        }
+                    }
+                };
+                self.send_bookmark_action_result(id, ok, selected_url.as_deref(), message);
+                true
+            }
             Event::Bookmarks { id, source } => {
                 if !self.active_document_matches(id, &source) {
                     return true;
@@ -244,6 +368,33 @@ impl Browser {
         let script = format!("window.__omowserToast && window.__omowserToast(\"{message}\");");
         if let Err(err) = webview.evaluate_script(&script) {
             eprintln!("No se pudo mostrar el aviso: {err}");
+        }
+    }
+
+    fn send_bookmark_action_result(
+        &self,
+        id: usize,
+        ok: bool,
+        selected_url: Option<&str>,
+        message: &str,
+    ) {
+        let Some(webview) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .and_then(|tab| tab.webview.as_ref())
+        else {
+            return;
+        };
+        let script = format!(
+            "window.__omowserBookmarkResult && window.__omowserBookmarkResult({}, {}, {}, {});",
+            self.storage.to_json(),
+            json_string(selected_url.unwrap_or("")),
+            json_string(message),
+            ok
+        );
+        if let Err(err) = webview.evaluate_script(&script) {
+            eprintln!("No se pudo actualizar la lista de marcadores: {err}");
         }
     }
 
@@ -535,24 +686,35 @@ fn build_webview(
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_initialization_script(SCRIPT)
         .with_ipc_handler(move |request: wry::http::Request<String>| {
-            let raw = request.body();
             let source = request.uri().to_string();
-            if raw == "bookmarks" {
-                let _ = ipc_proxy.send_event(Event::Bookmarks { id, source });
-            } else if let Some(rest) = raw.strip_prefix("bookmark\n") {
-                let (url, title) = rest.split_once('\n').unwrap_or((rest, ""));
-                let _ = ipc_proxy.send_event(Event::Bookmark {
-                    id,
-                    source,
-                    url: url.to_string(),
-                    title: title.to_string(),
-                });
-            } else if let Some(shortcut) = Shortcut::parse(raw) {
-                let _ = ipc_proxy.send_event(Event::Shortcut {
-                    id,
-                    source,
-                    shortcut,
-                });
+            match parse_ipc_message(request.body()) {
+                Some(IpcMessage::Bookmarks) => {
+                    let _ = ipc_proxy.send_event(Event::Bookmarks { id, source });
+                }
+                Some(IpcMessage::Bookmark { url, title }) => {
+                    let _ = ipc_proxy.send_event(Event::Bookmark {
+                        id,
+                        source,
+                        url,
+                        title,
+                    });
+                }
+                Some(IpcMessage::BookmarkAction { url, action }) => {
+                    let _ = ipc_proxy.send_event(Event::BookmarkAction {
+                        id,
+                        source,
+                        url,
+                        action,
+                    });
+                }
+                Some(IpcMessage::Shortcut(shortcut)) => {
+                    let _ = ipc_proxy.send_event(Event::Shortcut {
+                        id,
+                        source,
+                        shortcut,
+                    });
+                }
+                None => {}
             }
         })
         .with_document_title_changed_handler(move |title| {
@@ -605,8 +767,10 @@ const SCRIPT: &str = r##"
     try {
       if (window.ipc && typeof window.ipc.postMessage === "function") {
         window.ipc.postMessage(action);
+        return true;
       }
     } catch (e) {}
+    return false;
   }
 
   if (window.top !== window) {
@@ -719,6 +883,32 @@ const SCRIPT: &str = r##"
     "  color:#9aa0a6;",
     "  font:14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
     "}",
+    ".menu {",
+    "  position:absolute;",
+    "  min-width:190px;",
+    "  padding:4px 0;",
+    "  background:rgba(28,28,30,0.98);",
+    "  border:1px solid rgba(255,255,255,0.22);",
+    "  border-radius:8px;",
+    "  box-shadow:0 8px 24px rgba(0,0,0,0.5);",
+    "  display:none;",
+    "  z-index:1;",
+    "}",
+    ".menu-title {",
+    "  padding:6px 12px;",
+    "  color:#9aa0a6;",
+    "  font:12px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "  white-space:nowrap;",
+    "}",
+    ".menu-item {",
+    "  padding:7px 12px;",
+    "  cursor:pointer;",
+    "  color:#f5f5f5;",
+    "  font:13px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "  white-space:nowrap;",
+    "}",
+    ".menu-item.selected { background:rgba(138,180,248,0.22); }",
+    ".menu-item.danger { color:#ff8a80; }",
     "input[readonly] { color:#c7c7cc; }"
   ].join("\n");
 
@@ -750,12 +940,20 @@ const SCRIPT: &str = r##"
   let host = null;
   let input = null;
   let list = null;
+  let menu = null;
   let open = false;
   let pendingShow = false;
   let bookmarks = [];
   let bookmarkListOpen = false;
   let awaitingBookmarks = false;
   let selectedBookmark = 0;
+  let menuOpen = false;
+  let menuMode = null;
+  let menuIndex = 0;
+  let bookmarkActionPending = false;
+
+  const MENU_ACTIONS = "actions";
+  const MENU_CONFIRM_DELETE = "confirm-delete";
 
   let toastHost = null;
   let toastBox = null;
@@ -825,6 +1023,22 @@ const SCRIPT: &str = r##"
     list.className = "list";
     shadow.appendChild(list);
 
+    menu = document.createElement("div");
+    menu.className = "menu";
+    menu.style.display = "none";
+    menu.addEventListener("mousedown", function (event) {
+      // Evita que el clic saque el foco del input y rompa la navegación por teclado.
+      event.preventDefault();
+    });
+    shadow.appendChild(menu);
+
+    list.addEventListener("scroll", function () {
+      if (menuOpen) closeBookmarkMenu();
+    }, { passive: true });
+    window.addEventListener("resize", function () {
+      if (menuOpen) closeBookmarkMenu();
+    });
+
     return true;
   }
 
@@ -835,6 +1049,8 @@ const SCRIPT: &str = r##"
   }
 
   function clearList() {
+    closeBookmarkMenu();
+    bookmarkActionPending = false;
     bookmarkListOpen = false;
     awaitingBookmarks = false;
     selectedBookmark = 0;
@@ -843,6 +1059,180 @@ const SCRIPT: &str = r##"
       list.textContent = "";
     }
     if (input) input.readOnly = false;
+  }
+
+  function closeBookmarkMenu() {
+    menuOpen = false;
+    menuMode = null;
+    menuIndex = 0;
+    if (menu) {
+      menu.style.display = "none";
+      menu.textContent = "";
+    }
+  }
+
+  function currentBookmark() {
+    return bookmarks[selectedBookmark] || null;
+  }
+
+  function menuEntries() {
+    if (menuMode === MENU_CONFIRM_DELETE) {
+      return [
+        { label: "Cancelar", action: "cancel", danger: false },
+        { label: "Eliminar", action: "delete", danger: true }
+      ];
+    }
+    const bookmark = currentBookmark();
+    const pinned = !!(bookmark && bookmark.pinned);
+    return [
+      { label: "Eliminar bookmark", action: "ask-delete", danger: true },
+      {
+        label: pinned ? "Desfijar bookmark" : "Fijar bookmark",
+        action: pinned ? "unpin" : "pin",
+        danger: false
+      }
+    ];
+  }
+
+  function updateMenuSelection() {
+    if (!menu) return;
+    const items = menu.querySelectorAll(".menu-item");
+    items.forEach(function (item, index) {
+      item.classList.toggle("selected", index === menuIndex);
+    });
+  }
+
+  function positionBookmarkMenu() {
+    if (!menu || !menuOpen || !host || !list) return;
+    const rows = list.querySelectorAll(".item");
+    const row = rows[selectedBookmark];
+    if (!row) return;
+    const hostRect = host.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    let left = hostRect.width - menuRect.width;
+    if (left < 0) left = 0;
+    const gap = 4;
+    let top = rowRect.bottom - hostRect.top + gap;
+    if (rowRect.bottom + gap + menuRect.height > window.innerHeight) {
+      top = rowRect.top - hostRect.top - menuRect.height - gap;
+    }
+    if (top < 0) top = 0;
+    menu.style.left = left + "px";
+    menu.style.top = top + "px";
+  }
+
+  function renderMenu() {
+    if (!menu) return;
+    menu.textContent = "";
+    if (menuMode === MENU_CONFIRM_DELETE) {
+      const heading = document.createElement("div");
+      heading.className = "menu-title";
+      heading.textContent = "¿Eliminar bookmark?";
+      menu.appendChild(heading);
+    }
+    menuEntries().forEach(function (entry, index) {
+      const item = document.createElement("div");
+      item.className = "menu-item" + (entry.danger ? " danger" : "");
+      item.classList.toggle("selected", index === menuIndex);
+      item.textContent = entry.label;
+      item.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (input && open) input.focus();
+        if (menuOpen && !bookmarkActionPending) activateMenuItem(entry.action);
+      });
+      menu.appendChild(item);
+    });
+    menu.style.display = "block";
+    positionBookmarkMenu();
+  }
+
+  function openBookmarkMenu() {
+    if (!menu || !bookmarks.length || awaitingBookmarks || bookmarkActionPending) return;
+    menuMode = MENU_ACTIONS;
+    menuIndex = 0;
+    menuOpen = true;
+    renderMenu();
+  }
+
+  function sendBookmarkAction(message, errorText) {
+    if (bookmarkActionPending) return;
+    bookmarkActionPending = true;
+    if (!sendNative(message)) {
+      bookmarkActionPending = false;
+      if (menuMode === MENU_CONFIRM_DELETE) {
+        menuMode = MENU_ACTIONS;
+        menuIndex = 0;
+        renderMenu();
+      }
+      if (typeof window.__omowserToast === "function") {
+        window.__omowserToast(errorText);
+      }
+    }
+  }
+
+  function activateMenuItem(action) {
+    if (bookmarkActionPending) return;
+    const bookmark = currentBookmark();
+    if (action === "ask-delete") {
+      if (!bookmark) return;
+      menuMode = MENU_CONFIRM_DELETE;
+      menuIndex = 0;
+      renderMenu();
+      return;
+    }
+    if (action === "cancel") {
+      menuMode = MENU_ACTIONS;
+      menuIndex = 0;
+      renderMenu();
+      return;
+    }
+    if (!bookmark || typeof bookmark.url !== "string" || !bookmark.url) return;
+    if (action === "delete") {
+      sendBookmarkAction(
+        "bookmark-delete\n" + bookmark.url,
+        "No se pudo eliminar el marcador"
+      );
+    } else if (action === "pin") {
+      sendBookmarkAction(
+        "bookmark-pin\n" + bookmark.url + "\n1",
+        "No se pudo fijar el marcador"
+      );
+    } else if (action === "unpin") {
+      sendBookmarkAction(
+        "bookmark-pin\n" + bookmark.url + "\n0",
+        "No se pudo desfijar el marcador"
+      );
+    }
+  }
+
+  function handleMenuKey(event) {
+    if (!menuOpen || bookmarkActionPending) return;
+    const entries = menuEntries();
+    if (event.key === "ArrowDown") {
+      if (entries.length > 0) {
+        menuIndex = (menuIndex + 1) % entries.length;
+        updateMenuSelection();
+      }
+    } else if (event.key === "ArrowUp") {
+      if (entries.length > 0) {
+        menuIndex = (menuIndex - 1 + entries.length) % entries.length;
+        updateMenuSelection();
+      }
+    } else if (event.key === "Enter") {
+      if (event.repeat) return;
+      const entry = entries[menuIndex];
+      if (entry) activateMenuItem(entry.action);
+    } else if (event.key === "ArrowLeft" || event.key === "Escape") {
+      if (menuMode === MENU_CONFIRM_DELETE) {
+        menuMode = MENU_ACTIONS;
+        menuIndex = 0;
+        renderMenu();
+      } else {
+        closeBookmarkMenu();
+      }
+    }
   }
 
   function showListMessage(text) {
@@ -868,6 +1258,7 @@ const SCRIPT: &str = r##"
 
   function renderBookmarks() {
     if (!list) return;
+    closeBookmarkMenu();
     list.textContent = "";
     if (bookmarks.length === 0) {
       showListMessage("No hay marcadores guardados");
@@ -882,7 +1273,8 @@ const SCRIPT: &str = r##"
 
       const title = document.createElement("div");
       title.className = "item-title";
-      title.textContent = bookmark.title || bookmark.url;
+      title.textContent =
+        (bookmark.pinned ? "\u2605 " : "") + (bookmark.title || bookmark.url);
 
       const url = document.createElement("div");
       url.className = "item-url";
@@ -924,23 +1316,54 @@ const SCRIPT: &str = r##"
     sendNative("bookmark\n" + url + "\n" + title);
   }
 
-  window.__omowserBookmarks = function (items) {
+  function parseBookmarkItems(items) {
     const parsed = [];
     if (Array.isArray(items)) {
       items.forEach(function (item) {
         if (item && typeof item.url === "string" && item.url) {
           parsed.push({
             url: item.url,
-            title: typeof item.title === "string" && item.title ? item.title : item.url
+            title: typeof item.title === "string" && item.title ? item.title : item.url,
+            pinned: item.pinned === true
           });
         }
       });
     }
-    bookmarks = parsed;
+    return parsed;
+  }
+
+  window.__omowserBookmarks = function (items) {
+    bookmarks = parseBookmarkItems(items);
     awaitingBookmarks = false;
     if (open && bookmarkListOpen) {
       selectedBookmark = 0;
       renderBookmarks();
+    }
+  };
+
+  window.__omowserBookmarkResult = function (items, selectedUrl, message, ok) {
+    bookmarks = parseBookmarkItems(items);
+    awaitingBookmarks = false;
+    bookmarkActionPending = false;
+    if (ok) {
+      selectedBookmark = 0;
+      if (typeof selectedUrl === "string" && selectedUrl) {
+        const index = bookmarks.findIndex(function (bookmark) {
+          return bookmark.url === selectedUrl;
+        });
+        if (index >= 0) selectedBookmark = index;
+      }
+    } else if (selectedBookmark >= bookmarks.length) {
+      selectedBookmark = Math.max(0, bookmarks.length - 1);
+    }
+    closeBookmarkMenu();
+    if (open && bookmarkListOpen) {
+      renderBookmarks();
+      if (input) input.focus();
+    }
+    if (typeof message === "string" && message &&
+        typeof window.__omowserToast === "function") {
+      window.__omowserToast(message);
     }
   };
 
@@ -1082,6 +1505,10 @@ const SCRIPT: &str = r##"
 
       if (bookmarkListOpen) {
         event.preventDefault();
+        if (menuOpen) {
+          handleMenuKey(event);
+          return;
+        }
         if (event.key === "ArrowDown") {
           if (bookmarks.length > 0) {
             selectedBookmark = (selectedBookmark + 1) % bookmarks.length;
@@ -1092,8 +1519,10 @@ const SCRIPT: &str = r##"
             selectedBookmark = (selectedBookmark - 1 + bookmarks.length) % bookmarks.length;
             updateSelection();
           }
+        } else if (event.key === "ArrowRight") {
+          if (!event.repeat) openBookmarkMenu();
         } else if (event.key === "Enter") {
-          if (!awaitingBookmarks && bookmarks.length > 0) {
+          if (!bookmarkActionPending && !awaitingBookmarks && bookmarks.length > 0) {
             openBookmark(selectedBookmark);
           }
         } else if (event.key === "Escape") {
@@ -1184,6 +1613,42 @@ mod tests {
         assert!(!same_document("about:blank", "about:blank"));
         assert!(!same_document("about:blank", "https://example.com/"));
         assert!(!same_document("https://example.com/", "about:blank"));
+    }
+
+    #[test]
+    fn parsea_acciones_de_marcador() {
+        assert_eq!(
+            parse_ipc_message("bookmark-delete\nhttps://a.test/x"),
+            Some(IpcMessage::BookmarkAction {
+                url: "https://a.test/x".to_string(),
+                action: BookmarkAction::Delete,
+            })
+        );
+        assert_eq!(
+            parse_ipc_message("bookmark-pin\nhttps://a.test\n1"),
+            Some(IpcMessage::BookmarkAction {
+                url: "https://a.test".to_string(),
+                action: BookmarkAction::SetPinned(true),
+            })
+        );
+        assert_eq!(
+            parse_ipc_message("bookmark-pin\nhttps://a.test\n0"),
+            Some(IpcMessage::BookmarkAction {
+                url: "https://a.test".to_string(),
+                action: BookmarkAction::SetPinned(false),
+            })
+        );
+        for invalid in [
+            "bookmark-delete\n",
+            "bookmark-delete\nhttps://a.test\nextra",
+            "bookmark-pin\n",
+            "bookmark-pin\nhttps://a.test",
+            "bookmark-pin\nhttps://a.test\n",
+            "bookmark-pin\nhttps://a.test\n2",
+            "bookmark-pin\n\n1",
+        ] {
+            assert_eq!(parse_ipc_message(invalid), None, "{invalid}");
+        }
     }
 
     #[test]
