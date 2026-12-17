@@ -218,6 +218,30 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 
 - **Tamaño de ejecutables:** `target\release\omowser.exe` con el nuevo perfil: 676.864 bytes (0,65 MB); `target\debug\omowser.exe`: 2.275.328 bytes (2,17 MB).
 
+## Etapa 7 — Cierre de v1: robustez, optimizaciones y documentación
+
+- **Fecha/hora:** 2026-12-16 22:45:34
+- **Código:** IPC nativo validado por pestaña activa y URL de documento (`same_document`), persistencia atómica de marcadores con backup/recuperación y deduplicado canónico, aviso emergente de 2 s (`window.__omowserToast`), overlay compatible con CSP mediante `CSSStyleSheet`/`adoptedStyleSheets`, hibernación consciente de audio (`ICoreWebView2_8::IsDocumentPlayingAudio`) y configurable por `config.txt`, rutas de datos con fallback `%LOCALAPPDATA%\Omowser`, recarga de `blocklist.txt` al crear pestaña, y perfil release con `panic = "abort"` y `codegen-units = 1`.
+- **Escenario:** build `target\release\omowser.exe`, app abierta con `https://duckduckgo.com`, sin interacción, con `target\release\bookmarks.txt` de 2 entradas y `target\release\blocklist.txt` de 5 dominios cargados al inicio, usando el perfil portable existente.
+
+| Métrica | Valor |
+|---|---:|
+| CPU app (% total, 8 lógicos) | 0,48 % |
+| CPU app (% de un núcleo) | 3,86 % |
+| CPU sistema línea base | 3,00 % |
+| CPU sistema promedio durante muestra | 9,67 % |
+| Working Set promedio (app + WebView2) | 418,3 MB |
+| Working Set máximo | 426,1 MB |
+| Private Bytes promedio | 233,0 MB |
+| Private Bytes máximo | 239,9 MB |
+| Procesos (app + WebView2) | 7 |
+| Working Set solo proceso `omowser` | 20,1 MB |
+| Private Bytes solo proceso `omowser` | 3,4 MB |
+| RAM libre antes de lanzar | 2445,1 MB |
+| RAM libre después de medir | 2184,0 MB |
+
+- **Tamaño de ejecutables:** `target\release\omowser.exe` final: 519.168 bytes (0,50 MB). Con el mismo código y el perfil release anterior (`opt-level = "z"`, `lto = true`, `strip = true` sin `panic = "abort"` ni `codegen-units = 1`) medía 706.560 bytes; agregar `panic = "abort"` y `codegen-units = 1` redujo ~26,5 % el ejecutable.
+
 ## Observaciones
 
 - La etapa 2 no incrementó el consumo de forma medible: las diferencias están dentro de la variación normal entre corridas (caché de WebView2, red y carga del sistema).
@@ -236,4 +260,7 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 - **Etapa 6:** los marcadores en memoria no agregan procesos ni un impacto medible (416,0 MB Working Set / 247,0 MB Private Bytes / 7 procesos / 0,57 % CPU total, dentro de la variación entre corridas); el archivo `bookmarks.txt` solo se reescribe al guardar o actualizar un marcador con `Ctrl+D`.
 - **Etapa 6:** el perfil release (`opt-level = "z"`, `lto = true`, `strip = true`) deja el ejecutable en 676.864 bytes (0,65 MB), frente a 2.275.328 bytes (2,17 MB) del build debug.
 - **Etapa 6:** verificado con servidor local que `Ctrl+D` guarda `URL | Título`, no duplica al repetir, persiste tras reiniciar, `:b` permite abrir con `Enter`/flechas y `Escape` cierra sin navegar; la lista vacía no navega ni cierra la app. Se repitió la prueba de bloqueador de Etapa 5 sin regresiones.
+- **Etapa 7:** el consumo se mantiene dentro de la variación entre corridas (418,3 MB Working Set / 233,0 MB Private Bytes / 7 procesos / 0,48 % CPU total) y el proceso propio `omowser` sigue en ~20 MB / 3,4 MB; no hay procesos adicionales ni overhead medible por la validación IPC, la recarga de blocklist ni la consulta de audio (solo se ejecuta al vencer el timeout de hibernación).
+- **Etapa 7:** el perfil release final queda en 519.168 bytes (0,50 MB), un 26,5 % menos que los 706.560 bytes del mismo código con el perfil release de la etapa 6.
+- **Etapa 7:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (14/14) y `cargo build --release` en verde. Verificación manual realizada por el usuario; etapa cerrada con el tag `v0.7-etapa7`.
 - **Fin de la hoja de ruta:** todas las etapas están implementadas; las próximas secciones, si las hay, se agregan a este archivo con el mismo formato.

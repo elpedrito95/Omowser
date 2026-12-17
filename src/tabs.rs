@@ -1,6 +1,8 @@
 use std::{
+    fs,
+    path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use tao::{
@@ -8,16 +10,24 @@ use tao::{
     event_loop::EventLoopProxy,
     window::Window,
 };
-use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+use windows::core::{BOOL, Interface};
+use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
-use crate::{blocker::Blocker, storage::Storage};
+use crate::{
+    blocker::Blocker,
+    storage::{BookmarkOutcome, Storage},
+};
 
 const START_URL: &str = "https://duckduckgo.com";
 const FALLBACK_TITLE: &str = "Nueva pestaña";
-/// Tiempo de inactividad en segundo plano tras el cual se destruye el WebView.
-const HIBERNATION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Tiempo de inactividad en segundo plano por defecto (config.txt lo puede cambiar).
+const DEFAULT_HIBERNATION_SECS: u64 = 5 * 60;
+const MAX_HIBERNATION_SECS: u64 = 365 * 24 * 60 * 60;
 
 /// Acciones nativas que la página pide ejecutar al proceso principal.
+/// El sufijo `Tab` es intencional: son acciones de pestañas.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
     NewTab,
@@ -41,10 +51,25 @@ impl Shortcut {
 /// Eventos que los WebViews envían al bucle de eventos.
 #[derive(Debug)]
 pub enum Event {
-    Shortcut(Shortcut),
-    Title { id: usize, title: String },
-    Bookmark { id: usize, url: String, title: String },
-    Bookmarks { id: usize },
+    Shortcut {
+        id: usize,
+        source: String,
+        shortcut: Shortcut,
+    },
+    Title {
+        id: usize,
+        title: String,
+    },
+    Bookmark {
+        id: usize,
+        source: String,
+        url: String,
+        title: String,
+    },
+    Bookmarks {
+        id: usize,
+        source: String,
+    },
 }
 
 struct Tab {
@@ -61,24 +86,28 @@ pub struct Browser {
     // Un único WebContext compartido por todas las pestañas.
     context: WebContext,
     blocker: Arc<Blocker>,
+    blocklist_stamp: Option<(PathBuf, SystemTime)>,
     storage: Storage,
     proxy: EventLoopProxy<Event>,
     tabs: Vec<Tab>,
     active: usize,
     next_id: usize,
+    hibernation_timeout: Duration,
 }
 
 impl Browser {
     pub fn new(window: Window, proxy: EventLoopProxy<Event>) -> Self {
         let mut browser = Self {
             window,
-            context: WebContext::new(None),
-            blocker: Arc::new(Blocker::load_from_exe_dir()),
-            storage: Storage::load_from_exe_dir(),
+            context: WebContext::new(Some(crate::storage::profile_dir())),
+            blocker: Arc::new(Blocker::load()),
+            blocklist_stamp: crate::blocker::stamp(),
+            storage: Storage::load(),
             proxy,
             tabs: Vec::new(),
             active: 0,
             next_id: 0,
+            hibernation_timeout: load_hibernation_timeout(),
         };
         browser.open_tab();
         browser
@@ -95,18 +124,25 @@ impl Browser {
 
     /// Devuelve el foco de teclado a la pestaña activa.
     pub fn focus_active(&self) {
-        if let Some(webview) = self.tabs.get(self.active).and_then(|tab| tab.webview.as_ref()) {
+        if let Some(webview) = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.webview.as_ref())
+        {
             let _ = webview.focus();
         }
     }
 
-    /// Ajusta los WebViews al nuevo tamaño de la ventana.
+    /// Ajusta el WebView activo al nuevo tamaño de la ventana.
+    /// Los WebViews ocultos reciben sus bounds al activarse.
     pub fn resize(&mut self) {
         let bounds = self.bounds();
-        for tab in &self.tabs {
-            if let Some(webview) = &tab.webview {
-                let _ = webview.set_bounds(bounds);
-            }
+        if let Some(webview) = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.webview.as_ref())
+        {
+            let _ = webview.set_bounds(bounds);
         }
     }
 
@@ -122,32 +158,92 @@ impl Browser {
                 }
                 true
             }
-            Event::Shortcut(shortcut) => self.run(shortcut),
-            Event::Bookmark { id, url, title } => {
-                if self.tabs.iter().any(|tab| tab.id == id) {
-                    if let Err(err) = self.storage.add_bookmark(&url, &title) {
-                        eprintln!("No se pudo guardar el marcador: {err}");
-                    }
+            Event::Shortcut {
+                id,
+                source,
+                shortcut,
+            } => {
+                if self.active_document_matches(id, &source) {
+                    return self.run(shortcut);
                 }
                 true
             }
-            Event::Bookmarks { id } => {
+            Event::Bookmark {
+                id,
+                source,
+                url,
+                title,
+            } => {
+                // Solo la pestaña activa, desde su documento principal y con la
+                // URL enviada igual al documento actual.
+                if !self.active_document_matches(id, &source) || !same_document(&url, &source) {
+                    return true;
+                }
+                let message = match self.storage.add_bookmark(&url, &title) {
+                    Ok(BookmarkOutcome::Added | BookmarkOutcome::Unchanged) => "Marcador guardado",
+                    Ok(BookmarkOutcome::Updated) => "Marcador actualizado",
+                    Ok(BookmarkOutcome::Rejected) => "No se pudo guardar el marcador",
+                    Err(err) => {
+                        eprintln!("No se pudo guardar el marcador: {err}");
+                        "No se pudo guardar el marcador"
+                    }
+                };
+                self.show_toast(id, message);
+                true
+            }
+            Event::Bookmarks { id, source } => {
+                if !self.active_document_matches(id, &source) {
+                    return true;
+                }
                 let script = format!(
                     "window.__omowserBookmarks && window.__omowserBookmarks({});",
                     self.storage.to_json()
                 );
-                if let Some(webview) = self
+                let Some(webview) = self
                     .tabs
-                    .iter()
-                    .find(|tab| tab.id == id)
+                    .get(self.active)
                     .and_then(|tab| tab.webview.as_ref())
-                {
-                    if let Err(err) = webview.evaluate_script(&script) {
-                        eprintln!("No se pudieron mostrar los marcadores: {err}");
-                    }
+                else {
+                    return true;
+                };
+                if let Err(err) = webview.evaluate_script(&script) {
+                    eprintln!("No se pudieron mostrar los marcadores: {err}");
                 }
                 true
             }
+        }
+    }
+
+    /// `true` si `id` es la pestaña activa y `source` es la URL del documento
+    /// principal de su WebView.
+    fn active_document_matches(&self, id: usize, source: &str) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        if tab.id != id {
+            return false;
+        }
+        let Some(webview) = tab.webview.as_ref() else {
+            return false;
+        };
+        match webview.url() {
+            Ok(current) => same_document(source, &current),
+            Err(_) => false,
+        }
+    }
+
+    fn show_toast(&self, id: usize, message: &str) {
+        let Some(webview) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .and_then(|tab| tab.webview.as_ref())
+        else {
+            return;
+        };
+        let script = format!("window.__omowserToast && window.__omowserToast(\"{message}\");");
+        if let Err(err) = webview.evaluate_script(&script) {
+            eprintln!("No se pudo mostrar el aviso: {err}");
         }
     }
 
@@ -175,8 +271,21 @@ impl Browser {
         }
     }
 
+    /// Relee `blocklist.txt` solo si cambió desde la última carga.
+    fn refresh_blocklist(&mut self) {
+        let stamp = crate::blocker::stamp();
+        if stamp != self.blocklist_stamp {
+            self.blocker = Arc::new(Blocker::load());
+            self.blocklist_stamp = stamp;
+        }
+    }
+
     /// Inserta una pestaña nueva justo después de la activa y la enfoca.
     fn open_tab(&mut self) {
+        // Las pestañas nuevas usan la blocklist más reciente; las existentes
+        // conservan la suya hasta que su WebView se recree.
+        self.refresh_blocklist();
+
         let id = self.next_id;
         self.next_id += 1;
 
@@ -219,10 +328,10 @@ impl Browser {
     /// Deja visible y enfocada solo la pestaña indicada.
     fn activate(&mut self, index: usize) {
         let now = Instant::now();
-        if self.active != index {
-            if let Some(previous) = self.tabs.get_mut(self.active) {
-                previous.last_used = now;
-            }
+        if self.active != index
+            && let Some(previous) = self.tabs.get_mut(self.active)
+        {
+            previous.last_used = now;
         }
         self.active = index;
         if let Some(tab) = self.tabs.get_mut(index) {
@@ -248,22 +357,32 @@ impl Browser {
 
     /// Destruye el WebView de las pestañas en segundo plano que superaron
     /// el tiempo de inactividad, conservando su URL y su título en memoria.
+    /// Las pestañas que están reproduciendo audio se renuevan (snooze).
     pub fn hibernate_expired(&mut self) {
         let active = self.active;
         let now = Instant::now();
+        let timeout = self.hibernation_timeout;
 
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if index == active || tab.webview.is_none() {
                 continue;
             }
-            if now.duration_since(tab.last_used) < HIBERNATION_TIMEOUT {
+            if now.duration_since(tab.last_used) < timeout {
                 continue;
             }
 
-            if let Some(url) = tab.webview.as_ref().and_then(|webview| webview.url().ok()) {
-                if !url.is_empty() && url != "about:blank" {
-                    tab.url = url;
-                }
+            if tab.webview.as_ref().is_some_and(webview_is_playing_audio) {
+                // Renovar para que el próximo WaitUntil sea futuro y no girar
+                // en vacío; se volverá a evaluar tras otro timeout.
+                tab.last_used = now;
+                continue;
+            }
+
+            if let Some(url) = tab.webview.as_ref().and_then(|webview| webview.url().ok())
+                && !url.is_empty()
+                && url != "about:blank"
+            {
+                tab.url = url;
             }
             // Al soltar el WebView se destruye su controlador WebView2.
             tab.webview = None;
@@ -276,7 +395,7 @@ impl Browser {
             .iter()
             .enumerate()
             .filter(|(index, tab)| *index != self.active && tab.webview.is_some())
-            .map(|(_, tab)| tab.last_used + HIBERNATION_TIMEOUT)
+            .map(|(_, tab)| tab.last_used + self.hibernation_timeout)
             .min()
     }
 
@@ -328,6 +447,71 @@ impl Browser {
     }
 }
 
+/// Compara la URL del remitente IPC con la URL del documento principal.
+/// Rechaza cadenas vacías y `about:blank`.
+fn same_document(source: &str, current: &str) -> bool {
+    let source = source.trim();
+    let current = current.trim();
+    if source.is_empty() || current.is_empty() {
+        return false;
+    }
+    if source.eq_ignore_ascii_case("about:blank") || current.eq_ignore_ascii_case("about:blank") {
+        return false;
+    }
+    source == current
+}
+
+/// `true` si el documento del WebView está reproduciendo audio.
+/// Si la interfaz no está disponible o falla la consulta, devuelve `false`
+/// (se mantiene el comportamiento de hibernación habitual).
+fn webview_is_playing_audio(webview: &WebView) -> bool {
+    let Ok(core8) = webview.webview().cast::<ICoreWebView2_8>() else {
+        return false;
+    };
+    let mut playing = BOOL::default();
+    unsafe { core8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool() }
+}
+
+fn config_path() -> PathBuf {
+    let portable = crate::storage::exe_dir().join("config.txt");
+    if portable.is_file() {
+        return portable;
+    }
+    let fallback = crate::storage::data_dir().join("config.txt");
+    if fallback.is_file() {
+        fallback
+    } else {
+        portable
+    }
+}
+
+fn load_hibernation_timeout() -> Duration {
+    let contents = fs::read_to_string(config_path()).unwrap_or_default();
+    parse_hibernation_timeout(&contents)
+        .unwrap_or_else(|| Duration::from_secs(DEFAULT_HIBERNATION_SECS))
+}
+
+fn parse_hibernation_timeout(contents: &str) -> Option<Duration> {
+    let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("hibernation_secs") {
+            let secs = value.trim().parse::<u64>().ok()?;
+            if secs == 0 || secs > MAX_HIBERNATION_SECS {
+                return None;
+            }
+            return Some(Duration::from_secs(secs));
+        }
+    }
+    None
+}
+
 fn build_webview(
     window: &Window,
     context: &mut WebContext,
@@ -352,17 +536,23 @@ fn build_webview(
         .with_initialization_script(SCRIPT)
         .with_ipc_handler(move |request: wry::http::Request<String>| {
             let raw = request.body();
+            let source = request.uri().to_string();
             if raw == "bookmarks" {
-                let _ = ipc_proxy.send_event(Event::Bookmarks { id });
+                let _ = ipc_proxy.send_event(Event::Bookmarks { id, source });
             } else if let Some(rest) = raw.strip_prefix("bookmark\n") {
                 let (url, title) = rest.split_once('\n').unwrap_or((rest, ""));
                 let _ = ipc_proxy.send_event(Event::Bookmark {
                     id,
+                    source,
                     url: url.to_string(),
                     title: title.to_string(),
                 });
             } else if let Some(shortcut) = Shortcut::parse(raw) {
-                let _ = ipc_proxy.send_event(Event::Shortcut(shortcut));
+                let _ = ipc_proxy.send_event(Event::Shortcut {
+                    id,
+                    source,
+                    shortcut,
+                });
             }
         })
         .with_document_title_changed_handler(move |title| {
@@ -438,6 +628,125 @@ const SCRIPT: &str = r##"
 
   const SEARCH_URL = "https://duckduckgo.com/?q=";
 
+  // CSS vía constructable stylesheet para funcionar con CSP estricta
+  // (`style-src` sin `unsafe-inline`); fallback a <style> si no existe.
+  function installStyles(shadow, cssText) {
+    try {
+      if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in shadow) {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(cssText);
+        shadow.adoptedStyleSheets = [sheet];
+        return;
+      }
+    } catch (e) {}
+    const style = document.createElement("style");
+    style.textContent = cssText;
+    shadow.appendChild(style);
+  }
+
+  const OVERLAY_CSS = [
+    ":host {",
+    "  position:fixed;",
+    "  top:12px;",
+    "  left:50%;",
+    "  transform:translateX(-50%);",
+    "  width:min(680px, calc(100vw - 24px));",
+    "  z-index:2147483647;",
+    "  display:none;",
+    "}",
+    ".box {",
+    "  display:flex;",
+    "  align-items:center;",
+    "  gap:8px;",
+    "  padding:8px 12px;",
+    "  background:rgba(28,28,30,0.97);",
+    "  border:1px solid rgba(255,255,255,0.22);",
+    "  border-radius:10px;",
+    "  box-shadow:0 8px 28px rgba(0,0,0,0.45);",
+    "  backdrop-filter:blur(10px);",
+    "}",
+    ".icon {",
+    "  color:#9aa0a6;",
+    "  font-size:15px;",
+    "  line-height:1;",
+    "  user-select:none;",
+    "}",
+    "input {",
+    "  flex:1;",
+    "  min-width:0;",
+    "  border:0;",
+    "  outline:0;",
+    "  background:transparent;",
+    "  color:#f5f5f5;",
+    "  font:15px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "  caret-color:#8ab4f8;",
+    "}",
+    "input::placeholder { color:#9aa0a6; }",
+    ".list {",
+    "  margin-top:6px;",
+    "  background:rgba(28,28,30,0.97);",
+    "  border:1px solid rgba(255,255,255,0.22);",
+    "  border-radius:10px;",
+    "  box-shadow:0 8px 28px rgba(0,0,0,0.45);",
+    "  overflow:hidden;",
+    "  max-height:320px;",
+    "  overflow-y:auto;",
+    "  display:none;",
+    "}",
+    ".item {",
+    "  padding:8px 12px;",
+    "  cursor:pointer;",
+    "  border-top:1px solid rgba(255,255,255,0.08);",
+    "}",
+    ".item:first-child { border-top:0; }",
+    ".item.selected { background:rgba(138,180,248,0.22); }",
+    ".item-title {",
+    "  color:#f5f5f5;",
+    "  font:14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "  white-space:nowrap;",
+    "  overflow:hidden;",
+    "  text-overflow:ellipsis;",
+    "}",
+    ".item-url {",
+    "  color:#9aa0a6;",
+    "  font:12px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "  white-space:nowrap;",
+    "  overflow:hidden;",
+    "  text-overflow:ellipsis;",
+    "}",
+    ".empty {",
+    "  padding:10px 12px;",
+    "  color:#9aa0a6;",
+    "  font:14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "}",
+    "input[readonly] { color:#c7c7cc; }"
+  ].join("\n");
+
+  const TOAST_CSS = [
+    ":host {",
+    "  position:fixed;",
+    "  left:50%;",
+    "  bottom:26px;",
+    "  transform:translateX(-50%);",
+    "  z-index:2147483647;",
+    "  display:none;",
+    "  pointer-events:none;",
+    "}",
+    ".toast {",
+    "  padding:7px 14px;",
+    "  background:rgba(28,28,30,0.95);",
+    "  border:1px solid rgba(255,255,255,0.22);",
+    "  border-radius:8px;",
+    "  box-shadow:0 6px 20px rgba(0,0,0,0.4);",
+    "  color:#f5f5f5;",
+    "  font:14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "  white-space:nowrap;",
+    "  max-width:min(80vw, 520px);",
+    "  overflow:hidden;",
+    "  text-overflow:ellipsis;",
+    "}"
+  ].join("\n");
+
   let host = null;
   let input = null;
   let list = null;
@@ -448,6 +757,38 @@ const SCRIPT: &str = r##"
   let awaitingBookmarks = false;
   let selectedBookmark = 0;
 
+  let toastHost = null;
+  let toastBox = null;
+  let toastTimer = null;
+
+  function ensureToast() {
+    if (toastHost && toastBox) return true;
+    const root = document.documentElement || document.head || document.body;
+    if (!root) return false;
+    toastHost = document.createElement("div");
+    toastHost.id = "__omowser_toast__";
+    const shadow = toastHost.attachShadow({ mode: "closed" });
+    installStyles(shadow, TOAST_CSS);
+    toastBox = document.createElement("div");
+    toastBox.className = "toast";
+    shadow.appendChild(toastBox);
+    root.appendChild(toastHost);
+    return true;
+  }
+
+  window.__omowserToast = function (text) {
+    try {
+      if (!ensureToast()) return;
+      toastBox.textContent = String(text == null ? "" : text);
+      toastHost.style.display = "block";
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () {
+        toastTimer = null;
+        if (toastHost) toastHost.style.display = "none";
+      }, 2000);
+    } catch (e) {}
+  };
+
   function ensureUi() {
     if (host) return true;
 
@@ -456,88 +797,11 @@ const SCRIPT: &str = r##"
 
     host = document.createElement("div");
     host.id = "__omowser_url_overlay__";
-    host.style.cssText = [
-      "position:fixed",
-      "top:12px",
-      "left:50%",
-      "transform:translateX(-50%)",
-      "width:min(680px, calc(100vw - 24px))",
-      "z-index:2147483647",
-      "display:none"
-    ].join(";");
+    host.style.display = "none";
     root.appendChild(host);
 
     const shadow = host.attachShadow({ mode: "closed" });
-
-    const style = document.createElement("style");
-    style.textContent = [
-      ".box {",
-      "  display:flex;",
-      "  align-items:center;",
-      "  gap:8px;",
-      "  padding:8px 12px;",
-      "  background:rgba(28,28,30,0.97);",
-      "  border:1px solid rgba(255,255,255,0.22);",
-      "  border-radius:10px;",
-      "  box-shadow:0 8px 28px rgba(0,0,0,0.45);",
-      "  backdrop-filter:blur(10px);",
-      "}",
-      ".icon {",
-      "  color:#9aa0a6;",
-      "  font-size:15px;",
-      "  line-height:1;",
-      "  user-select:none;",
-      "}",
-      "input {",
-      "  flex:1;",
-      "  min-width:0;",
-      "  border:0;",
-      "  outline:0;",
-      "  background:transparent;",
-      "  color:#f5f5f5;",
-      "  font:15px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;",
-      "  caret-color:#8ab4f8;",
-      "}",
-      "input::placeholder { color:#9aa0a6; }",
-      ".list {",
-      "  margin-top:6px;",
-      "  background:rgba(28,28,30,0.97);",
-      "  border:1px solid rgba(255,255,255,0.22);",
-      "  border-radius:10px;",
-      "  box-shadow:0 8px 28px rgba(0,0,0,0.45);",
-      "  overflow:hidden;",
-      "  max-height:320px;",
-      "  overflow-y:auto;",
-      "  display:none;",
-      "}",
-      ".item {",
-      "  padding:8px 12px;",
-      "  cursor:pointer;",
-      "  border-top:1px solid rgba(255,255,255,0.08);",
-      "}",
-      ".item:first-child { border-top:0; }",
-      ".item.selected { background:rgba(138,180,248,0.22); }",
-      ".item-title {",
-      "  color:#f5f5f5;",
-      "  font:14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
-      "  white-space:nowrap;",
-      "  overflow:hidden;",
-      "  text-overflow:ellipsis;",
-      "}",
-      ".item-url {",
-      "  color:#9aa0a6;",
-      "  font:12px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
-      "  white-space:nowrap;",
-      "  overflow:hidden;",
-      "  text-overflow:ellipsis;",
-      "}",
-      ".empty {",
-      "  padding:10px 12px;",
-      "  color:#9aa0a6;",
-      "  font:14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;",
-      "}",
-      "input[readonly] { color:#c7c7cc; }"
-    ].join("\n");
+    installStyles(shadow, OVERLAY_CSS);
 
     const box = document.createElement("div");
     box.className = "box";
@@ -555,7 +819,6 @@ const SCRIPT: &str = r##"
 
     box.appendChild(icon);
     box.appendChild(input);
-    shadow.appendChild(style);
     shadow.appendChild(box);
 
     list = document.createElement("div");
@@ -885,3 +1148,57 @@ const SCRIPT: &str = r##"
   }, true);
 })();
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_document_acepta_url_igual() {
+        assert!(same_document(
+            "https://example.com/a?b=1",
+            "https://example.com/a?b=1"
+        ));
+    }
+
+    #[test]
+    fn same_document_rechaza_url_de_iframe() {
+        assert!(!same_document(
+            "https://ads.example/iframe",
+            "https://example.com/"
+        ));
+    }
+
+    #[test]
+    fn same_document_rechaza_url_distinta() {
+        assert!(!same_document(
+            "https://example.com/otra",
+            "https://example.com/"
+        ));
+        assert!(!same_document("", "https://example.com/"));
+        assert!(!same_document("https://example.com/", ""));
+    }
+
+    #[test]
+    fn same_document_rechaza_about_blank() {
+        assert!(!same_document("about:blank", "about:blank"));
+        assert!(!same_document("about:blank", "https://example.com/"));
+        assert!(!same_document("https://example.com/", "about:blank"));
+    }
+
+    #[test]
+    fn parsea_timeout_de_hibernacion() {
+        assert_eq!(
+            parse_hibernation_timeout("hibernation_secs=42\n"),
+            Some(Duration::from_secs(42))
+        );
+        assert_eq!(
+            parse_hibernation_timeout("# config\n  HIBERNATION_SECS = 10 \n"),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(parse_hibernation_timeout("hibernation_secs=0\n"), None);
+        assert_eq!(parse_hibernation_timeout("hibernation_secs=abc\n"), None);
+        assert_eq!(parse_hibernation_timeout("otra=1\n"), None);
+        assert_eq!(parse_hibernation_timeout(""), None);
+    }
+}

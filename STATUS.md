@@ -1,6 +1,6 @@
 # STATUS.md
 
-- **Etapa actual:** Etapa 6 completada, probada y cerrada (persistencia de marcadores y optimización final). Hoja de ruta completa.
+- **Etapa actual:** Etapa 7 completada, probada y cerrada (cierre de v1: robustez, optimizaciones y documentación). Hoja de ruta completa.
 - **Qué funciona:**
   - Ventana nativa de Windows sin menú, centrada y al 80 % de la pantalla.
   - Multi-pestaña con un único `WebContext` compartido: `Ctrl+T` (nueva), `Ctrl+W` (cerrar), `Ctrl+Tab` (siguiente) y `Ctrl+Shift+Tab` (anterior).
@@ -9,27 +9,40 @@
   - El WebView de cada pestaña se crea recién al activarla (lazy loading).
   - Al cerrar la última pestaña con `Ctrl+W` se cierra la aplicación.
   - `Ctrl+L`: overlay minimalista para URL o búsqueda en DuckDuckGo (`Enter` navega, `Escape` oculta).
-    - Aislamiento de teclado: mientras el overlay está abierto, las teclas se atienden en captura y no llegan a los handlers de la página (en DuckDuckGo, escribir una tecla en la página hace que su buscador robe el foco); además, si la página intenta enfocar otro elemento, el foco vuelve al overlay.
+    - Aislamiento de teclado: mientras el overlay está abierto, las teclas se atienden en captura y no llegan a los handlers de la página; además, si la página intenta enfocar otro elemento, el foco vuelve al overlay.
     - Si ya empieza con `http://` o `https://`, navega tal cual.
     - `localhost`, `127.x.x.x`, `0.0.0.0` y `[::1]` (con puerto y/o ruta opcionales) se abren por `http://`.
     - Si no tiene espacios y contiene un punto (p. ej. `github.com`, `example.com/ruta`), antepone `https://` y navega.
     - En cualquier otro caso (con espacios, sin punto y sin esquema) busca en DuckDuckGo.
+    - Compatible con CSP estricta: construye el CSS con `CSSStyleSheet` + `replaceSync` y lo asigna a `shadow.adoptedStyleSheets`, con fallback a `<style>` si la API no existe.
   - `Alt+Left` (atrás), `Alt+Right` (adelante) y `Ctrl+R` (recargar).
   - Foco de teclado corregido: el WebView2 recibe las teclas sin necesidad de hacer clic.
-  - Hibernación automática: cada pestaña registra su último uso; si una pestaña en segundo plano supera 5 minutos de inactividad se destruye su `WebView` conservando URL y título en memoria, y al volver a activarla se recrea el `WebView` cargando la URL automáticamente. El bucle de eventos despierta con `ControlFlow::WaitUntil` en el próximo vencimiento.
-  - Bloqueador en red: al iniciar lee `blocklist.txt` desde la carpeta del ejecutable (un dominio por línea; ignora líneas vacías y comentarios `#`, admite prefijos `*.`, `.`, `||` y `http(s)://`). Intercepta las peticiones en WebView2 con `WebResourceRequested` y responde 403 antes de descargar recursos si el host coincide con un dominio de la lista o un subdominio. Si no hay archivo o está vacío, no se instala el handler (overhead cero).
-  - Marcadores: `Ctrl+D` guarda la página actual en `bookmarks.txt` junto al ejecutable con formato `URL | Título`; si la URL ya existe actualiza el título sin duplicar y solo acepta URLs `http(s)://`. `Ctrl+L` + `:b` muestra la lista de marcadores en el overlay: flechas arriba/abajo seleccionan, `Enter` abre, `Escape` cierra y también se puede hacer clic en una entrada. Los marcadores persisten entre reinicios.
+  - Hibernación automática: cada pestaña registra su último uso; si una pestaña en segundo plano supera el timeout de inactividad se destruye su `WebView` conservando URL y título en memoria, y al volver a activarla se recrea el `WebView` cargando la URL automáticamente. El bucle de eventos despierta con `ControlFlow::WaitUntil` en el próximo vencimiento.
+    - Timeout configurable en `config.txt` con `hibernation_secs=300` (por defecto 300 s si falta o es inválido).
+    - Las pestañas que están reproduciendo audio (`ICoreWebView2_8::IsDocumentPlayingAudio`) no se hibernan: se renueva su `last_used` (snooze) para evitar un bucle con `WaitUntil` vencido y se reevalúan en el siguiente timeout.
+  - Bloqueador en red: al iniciar lee `blocklist.txt` (primero junto al ejecutable, luego en la carpeta de datos; un dominio por línea; ignora líneas vacías y comentarios `#`, admite prefijos `*.`, `.`, `||` y `http(s)://`). Intercepta las peticiones en WebView2 con `WebResourceRequested` y responde 403 antes de descargar recursos si el host coincide con un dominio de la lista o un subdominio. Si no hay archivo o está vacío, no se instala el handler (overhead cero). Al crear una pestaña nueva se compara la ruta/mtime de `blocklist.txt` con la última carga y se recarga si cambió; las pestañas existentes conservan su lista hasta que su WebView se recree.
+  - Marcadores: `Ctrl+D` guarda la página actual en `bookmarks.txt` con formato `URL | Título`; si la URL ya existe actualiza el título sin duplicar y solo acepta URLs `http(s)://` con host no vacío y sin `|`. `Ctrl+L` + `:b` muestra la lista de marcadores en el overlay: flechas arriba/abajo seleccionan, `Enter` abre, `Escape` cierra y también se puede hacer clic en una entrada. Los marcadores persisten entre reinicios.
+    - Escritura atómica y recuperable: `bookmarks.txt.tmp` + `sync_all`, rename del principal a `.bak`, rename del temporal al principal y borrado del `.bak`; al cargar se recupera `.bak` si falta el principal y se limpian temporales obsoletos.
+    - Deduplicado por clave canónica: esquema y autoridad en minúsculas, ruta/query/fragment intactos.
+    - `Ctrl+D` siempre da feedback con un aviso de 2 s (`window.__omowserToast`, shadow root propio): "Marcador guardado", "Marcador actualizado" o "No se pudo guardar el marcador".
+  - IPC nativo validado: cada evento lleva el `id` de la pestaña y `source` (`request.uri()`). Los atajos, `bookmark` y `bookmarks` solo se aceptan desde la pestaña activa y si `source` coincide con `webview.url()` (`same_document`, rechaza iframes, URLs distintas y `about:blank`); `bookmark` exige además que la URL enviada coincida con `source`.
+  - Rutas de datos con fallback: si la carpeta del ejecutable permite escribir se usa esa (modo portable); si no, `%LOCALAPPDATA%\Omowser`. El perfil de WebView2 va en `WebView2` dentro de la carpeta activa, salvo que ya exista un perfil portable junto al ejecutable (incluido el legado `omowser.exe.WebView2`), que se sigue usando.
 - **Estructura de `src/`:**
   - `main.rs`: event loop, cierre de ventana, resize, eventos de usuario y temporizador de hibernación (`StartCause::ResumeTimeReached`).
   - `window.rs`: creación de la ventana nativa (tamaño, centrado, oculta hasta tener la primera pestaña).
-  - `tabs.rs`: pestañas, `WebContext` compartido, título, hibernación (`last_used`, `hibernate_expired`, `next_hibernation`), carga del bloqueador en cada WebView antes de navegar, IPC de atajos/marcadores y script inyectado (overlay, lista de marcadores, atajos y normalización de URL).
-  - `blocker.rs`: carga y normalización de `blocklist.txt`, matching de dominios/subdominios (`Blocker`) e instalación de `WebResourceRequested` en WebView2 (`attach`).
-  - `storage.rs`: carga, guardado y serialización JSON de marcadores en `bookmarks.txt` junto al ejecutable (`Storage`).
+  - `tabs.rs`: pestañas, `WebContext` compartido, título, hibernación consciente de audio y configurable (`last_used`, `hibernate_expired`, `next_hibernation`), validación IPC (`same_document`, `active_document_matches`), carga/recarga del bloqueador, IPC de atajos/marcadores con aviso toast, script inyectado (overlay CSP-compatible, lista de marcadores, atajos, normalización de URL y toast).
+  - `blocker.rs`: resolución de `blocklist.txt` (portable/fallback), marca ruta+mtime para recarga, carga y normalización de reglas, matching de dominios/subdominios (`Blocker`) e instalación de `WebResourceRequested` en WebView2 (`attach`).
+  - `storage.rs`: `exe_dir`, `data_dir` (fallback `%LOCALAPPDATA%\Omowser`), `profile_dir`, carga/guardado atómico con recuperación y serialización JSON de marcadores (`Storage`), validación y deduplicado canónico de URLs.
+- **Otros archivos:**
+  - `README.md`: qué es, requisitos, atajos, formatos de `blocklist.txt`/`bookmarks.txt`, ubicación de datos (portable/fallback), configuración de hibernación y cómo compilar.
+  - `.github/workflows/ci.yml`: CI en `windows-latest` con `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release`.
+  - `Cargo.toml`: `[profile.release]` con `opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"` y `codegen-units = 1`.
 - **Notas:**
   - Etapas 1 y 2 no tienen tag; los tags se crean a partir de `v0.3-etapa3`.
-  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad. La Etapa 5 fue probada personalmente por el usuario y cerrada con el tag `v0.5-etapa5`; la Etapa 6 también fue probada personalmente y cerrada con el tag `v0.6-etapa6`.
+  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad. La Etapa 5 fue probada personalmente por el usuario y cerrada con el tag `v0.5-etapa5`; la Etapa 6 también fue probada personalmente y cerrada con el tag `v0.6-etapa6`; la Etapa 7 fue probada personalmente y cerrada con el tag `v0.7-etapa7`.
   - Medición de Etapa 4 en `docs/consumo-recursos.md`: con 3 pestañas y 2 hibernadas baja a 336,6 MB Working Set / 200,4 MB Private Bytes / 7 procesos (vs. 659,4 MB / 402,6 MB / 9 con 3 activas).
   - Medición de Etapa 5 en `docs/consumo-recursos.md`: 1 pestaña con blocklist de 5 dominios: 421,9 MB Working Set / 248,1 MB Private Bytes / 7 procesos / 0,49 % CPU total, sin aumento medible respecto de la etapa 3.
   - Medición de Etapa 6 en `docs/consumo-recursos.md`: 1 pestaña con 2 marcadores cargados: 416,0 MB Working Set / 247,0 MB Private Bytes / 7 procesos / 0,57 % CPU total; release con `[profile.release]` (`opt-level = "z"`, `lto = true`, `strip = true`): 676.864 bytes (0,65 MB).
-  - Para el acceso a `WebResourceRequested` se usan `webview2-com` 0.39 y `windows` 0.62, las mismas bindings que ya utiliza `wry` (no agregan crates nuevos al árbol).
-- **Próximo paso exacto:** no quedan etapas en `PLAN.md`. La hoja de ruta está completa; cualquier mejora futura debe tratarse como una etapa nueva, probarse personalmente y documentarse en `STATUS.md` y `docs/consumo-recursos.md`.
+  - Medición de Etapa 7 en `docs/consumo-recursos.md`: release con 2 marcadores y blocklist de 5 dominios: 418,3 MB Working Set / 233,0 MB Private Bytes / 7 procesos / 0,48 % CPU total; `target\release\omowser.exe` final: 519.168 bytes (0,50 MB), ~26,5 % menos que los 706.560 bytes del mismo código sin `panic = "abort"`/`codegen-units = 1`. Tests: 14/14 en verde.
+  - Para el acceso a `WebResourceRequested` e `ICoreWebView2_8` se usan `webview2-com` 0.39 y `windows` 0.62, las mismas bindings que ya utiliza `wry` (no agregan crates nuevos al árbol).
+- **Próximo paso exacto:** no quedan etapas en `PLAN.md`. La hoja de ruta está completa (v1 cerrada con la Etapa 7 y el tag `v0.7-etapa7`); cualquier mejora futura debe tratarse como una etapa nueva, probarse personalmente y documentarse en `STATUS.md` y `docs/consumo-recursos.md`.

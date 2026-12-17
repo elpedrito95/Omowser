@@ -1,17 +1,20 @@
 use std::{
     collections::HashSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    ICoreWebView2_22,
 };
-use webview2_com::{take_pwstr, WebResourceRequestedEventHandler};
+use webview2_com::{WebResourceRequestedEventHandler, take_pwstr};
 use windows::core::{HSTRING, Interface, PWSTR};
 use wry::{WebView, WebViewExtWindows};
+
+use crate::storage;
 
 /// Lista de dominios bloqueados leída de `blocklist.txt`.
 #[derive(Debug, Default)]
@@ -19,14 +22,32 @@ pub struct Blocker {
     domains: HashSet<String>,
 }
 
+/// Archivo de blocklist activo: primero junto al ejecutable (modo portable),
+/// luego en el directorio de datos de la app.
+pub fn resolved_file() -> Option<PathBuf> {
+    let portable = storage::exe_dir().join("blocklist.txt");
+    if portable.is_file() {
+        return Some(portable);
+    }
+    let fallback = storage::data_dir().join("blocklist.txt");
+    if fallback != portable && fallback.is_file() {
+        return Some(fallback);
+    }
+    None
+}
+
+/// Marca (ruta + mtime) del archivo de blocklist actual para detectar cambios.
+pub fn stamp() -> Option<(PathBuf, SystemTime)> {
+    let path = resolved_file()?;
+    let modified = fs::metadata(&path).ok()?.modified().ok()?;
+    Some((path, modified))
+}
+
 impl Blocker {
-    /// Lee `blocklist.txt` desde la carpeta del ejecutable.
-    /// Si el archivo no existe o está vacío, el bloqueador queda vacío.
-    pub fn load_from_exe_dir() -> Self {
-        let Some(path) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("blocklist.txt")))
-        else {
+    /// Lee `blocklist.txt` resolviendo primero la carpeta del ejecutable y
+    /// luego el directorio de datos. Si no existe o está vacío, queda vacío.
+    pub fn load() -> Self {
+        let Some(path) = resolved_file() else {
             return Self::default();
         };
         Self::from_file(&path)
@@ -60,17 +81,20 @@ impl Blocker {
             return false;
         }
         match host_from_url(url) {
-            Some(host) => self.is_host_blocked(&host),
+            Some(host) => {
+                let host = host.to_ascii_lowercase();
+                self.is_normalized_host_blocked(&host)
+            }
             None => false,
         }
     }
 
-    pub fn is_host_blocked(&self, host: &str) -> bool {
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
+    /// `host` ya viene en minúsculas y sin punto final.
+    fn is_normalized_host_blocked(&self, host: &str) -> bool {
         if host.is_empty() {
             return false;
         }
-        if self.domains.contains(host.as_str()) {
+        if self.domains.contains(host) {
             return true;
         }
         for (index, byte) in host.bytes().enumerate() {
@@ -119,8 +143,9 @@ fn normalize_rule(line: &str) -> Option<String> {
     Some(rule.to_string())
 }
 
-/// Extrae el host (sin esquema, usuario, puerto ni ruta) de una URL.
-fn host_from_url(url: &str) -> Option<String> {
+/// Extrae el host (sin esquema, usuario, puerto, ruta ni punto final)
+/// de una URL. No modifica mayúsculas: el llamador lo pasa a minúsculas una vez.
+fn host_from_url(url: &str) -> Option<&str> {
     let scheme_end = url.find("://")?;
     let rest = &url[scheme_end + 3..];
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -147,7 +172,7 @@ fn host_from_url(url: &str) -> Option<String> {
     if host.is_empty() {
         return None;
     }
-    Some(host.to_ascii_lowercase())
+    Some(host)
 }
 
 /// Instala la intercepción de peticiones en un WebView2.
@@ -173,11 +198,8 @@ pub fn attach(webview: &WebView, blocker: Arc<Blocker>) -> wry::Result<()> {
                     .map_err(to_wry_error)?;
             }
             Err(_) => {
-                core.AddWebResourceRequestedFilter(
-                    &filter,
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                )
-                .map_err(to_wry_error)?;
+                core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+                    .map_err(to_wry_error)?;
             }
         }
 
