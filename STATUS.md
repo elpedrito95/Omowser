@@ -1,6 +1,6 @@
 # STATUS.md
 
-- **Etapa actual:** Etapa 7 completada, probada y cerrada (cierre de v1: robustez, optimizaciones y documentación). Hoja de ruta completa.
+- **Etapa actual:** Etapa 7 completada, probada y cerrada (cierre de v1: robustez, optimizaciones y documentación). Hoja de ruta completa y v1.0 formalizada con el tag `v1.0`.
 - **Qué funciona:**
   - Ventana nativa de Windows sin menú, centrada y al 80 % de la pantalla.
   - Multi-pestaña con un único `WebContext` compartido: `Ctrl+T` (nueva), `Ctrl+W` (cerrar), `Ctrl+Tab` (siguiente) y `Ctrl+Shift+Tab` (anterior).
@@ -39,10 +39,10 @@
   - `Cargo.toml`: `[profile.release]` con `opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"` y `codegen-units = 1`.
 - **Notas:**
   - Etapas 1 y 2 no tienen tag; los tags se crean a partir de `v0.3-etapa3`.
-  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad. La Etapa 5 fue probada personalmente por el usuario y cerrada con el tag `v0.5-etapa5`; la Etapa 6 también fue probada personalmente y cerrada con el tag `v0.6-etapa6`; la Etapa 7 fue probada personalmente y cerrada con el tag `v0.7-etapa7`.
+  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad. La Etapa 5 fue probada personalmente por el usuario y cerrada con el tag `v0.5-etapa5`; la Etapa 6 también fue probada personalmente y cerrada con el tag `v0.6-etapa6`; la Etapa 7 fue probada personalmente y cerrada con el tag `v0.7-etapa7`; la v1.0 se formalizó con el tag `v1.0`.
   - Medición de Etapa 4 en `docs/consumo-recursos.md`: con 3 pestañas y 2 hibernadas baja a 336,6 MB Working Set / 200,4 MB Private Bytes / 7 procesos (vs. 659,4 MB / 402,6 MB / 9 con 3 activas).
   - Medición de Etapa 5 en `docs/consumo-recursos.md`: 1 pestaña con blocklist de 5 dominios: 421,9 MB Working Set / 248,1 MB Private Bytes / 7 procesos / 0,49 % CPU total, sin aumento medible respecto de la etapa 3.
   - Medición de Etapa 6 en `docs/consumo-recursos.md`: 1 pestaña con 2 marcadores cargados: 416,0 MB Working Set / 247,0 MB Private Bytes / 7 procesos / 0,57 % CPU total; release con `[profile.release]` (`opt-level = "z"`, `lto = true`, `strip = true`): 676.864 bytes (0,65 MB).
   - Medición de Etapa 7 en `docs/consumo-recursos.md`: release con 2 marcadores y blocklist de 5 dominios: 418,3 MB Working Set / 233,0 MB Private Bytes / 7 procesos / 0,48 % CPU total; `target\release\omowser.exe` final: 519.168 bytes (0,50 MB), ~26,5 % menos que los 706.560 bytes del mismo código sin `panic = "abort"`/`codegen-units = 1`. Tests: 14/14 en verde.
   - Para el acceso a `WebResourceRequested` e `ICoreWebView2_8` se usan `webview2-com` 0.39 y `windows` 0.62, las mismas bindings que ya utiliza `wry` (no agregan crates nuevos al árbol).
-- **Próximo paso exacto:** no quedan etapas en `PLAN.md`. La hoja de ruta está completa (v1 cerrada con la Etapa 7 y el tag `v0.7-etapa7`); cualquier mejora futura debe tratarse como una etapa nueva, probarse personalmente y documentarse en `STATUS.md` y `docs/consumo-recursos.md`.
+- **Próximo paso exacto:** no quedan etapas en `PLAN.md`. La hoja de ruta está completa (v1.0 formalizada con el tag `v1.0`, tras la Etapa 7 y el tag `v0.7-etapa7`); cualquier mejora futura debe tratarse como una etapa nueva, probarse personalmente y documentarse en `STATUS.md` y `docs/consumo-recursos.md`.

@@ -14,7 +14,11 @@
 .env.*
 *.local
 *.log
-bookmarks.txt
+bookmarks.txt*
+blocklist.txt
+config.txt
+WebView2/
+*.WebView2/
 
 # Editores e IDE
 .vscode/
