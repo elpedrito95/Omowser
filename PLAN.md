@@ -313,3 +313,91 @@
 - [ ] Editar `home.html` (por ejemplo color o título) se refleja con `Ctrl+R` o pestaña nueva; borrar `home.html` regenera la plantilla por defecto al abrir la siguiente pestaña.
 - [ ] `Ctrl+T/W/Tab`, `Ctrl+Shift+Tab`, `Alt+←/→` (volver al inicio desde resultados), `Ctrl+R`, `Ctrl+D` en webs https, hibernación (el inicio restaurado sigue siendo local) y redimensionado/foco sin regresiones.
 - [ ] La página de inicio no hace peticiones de red al cargar (CSP y sin recursos externos), no muestra marcadores y el overlay sigue funcionando en sitios con CSP estricta.
+
+## Versión 1.3.0 — Ayuda de atajos de teclado con F1
+
+- **Origen:** pedido del usuario al cierre de v1.2.0: quiere un cartel tipo pop-up con todos los atajos de teclado, agrupados por tipo, que se abra con `F1` por delante de la pestaña actual sin ocupar toda la pantalla, con el fondo desenfocado de forma sutil pero clara. Debe cerrarse con una `X`, con clic en el fondo, con `Escape`, con `F1` de nuevo y ante cualquier manipulación de pestañas (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, etc.). En la página de inicio debe aparecer abajo al centro una pista minimalista sobre `F1`.
+- **Estado:** implementada, probada manualmente por el usuario y cerrada con el tag `v1.3.0`. Incluye el cartel compacto en tres columnas (dos o una en ventanas angostas) para que los atajos entren sin scroll en ventanas normales; ver `STATUS.md` y `README.md`.
+- **Reglas:** respetar `AGENTS.md` (una versión por vez, sin dependencias nuevas ni frameworks web, sin commit/tag/push hasta que el usuario pruebe personalmente cada funcionalidad). Mantener CSP estricta, IPC validado, escritura atómica y el subconjunto mínimo de HTML/CSS/JS escrito a mano.
+- **Punto de partida:** v1.2.0 (commit `f9a7cca`, tag `v1.2.0`); árbol limpio, 37/37 tests. Casi todo el cambio vive en el `SCRIPT` inyectado de `src/tabs.rs`; `assets/home.html` no se modifica.
+
+### Decisiones acordadas
+- La ayuda es UI inyectada en el documento de la pestaña activa (shadow root cerrado), igual que el overlay `Ctrl+L`. No crea WebViews, procesos, funciones globales nuevas ni mensajes IPC nuevos, y no requiere estado nativo.
+- El popup es una tarjeta centrada que **no ocupa toda la pantalla**. Una capa de fondo cubre el viewport para atenuar y desenfocar la página y bloquear la interacción con lo que queda detrás.
+- **Clic en el fondo cierra el cartel** (corrección expresa del usuario). Un clic dentro de la tarjeta no lo cierra. El clic en el fondo no debe llegar a la página, ni cerrar el overlay `Ctrl+L` ni el menú de marcadores que estén debajo; solo cierra la ayuda.
+- La ayuda se cierra con la `X`, con clic en el fondo, con `Escape`, con `F1` de nuevo y con cualquier atajo de navegador distinto de `F1` (en particular `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` y `Ctrl+Shift+Tab`): primero se cierra la ayuda y luego se ejecuta la acción normalmente.
+- La pista del inicio es texto inyectado por Omowser, no markup editable de `home.html`: así aparece también en `home.html` ya existentes o personalizados. Texto acordado: `F1 · Atajos de teclado`.
+- Sin dependencias nuevas. La verificación de la interacción DOM es manual; los tests Rust comprueban la presencia de la ayuda y de la pista en el script inyectado y que no se rompa el resto.
+
+### Interfaz de ayuda (`SCRIPT` de `src/tabs.rs`)
+- [x] Crear un host propio (por ejemplo `__omowser_help__`) con shadow root cerrado, creado una sola vez y oculto por defecto. Construir todo con `createElement`/`textContent`, sin `innerHTML`, y aplicar CSS con `installStyles` (`CSSStyleSheet` + `replaceSync` y fallback a `<style>`), para seguir funcionando con CSP estricta.
+- [x] Ordenar las capas con constantes explícitas para que la ayuda quede siempre por encima del overlay `Ctrl+L` y del toast, sin depender del orden de creación en el DOM: overlay `2147483645`, toast `2147483646`, ayuda `2147483647` y pista del inicio por debajo (por ejemplo `2147483640`, con `pointer-events:none`).
+- [x] Estructura de la ayuda: capa de fondo a pantalla completa y tarjeta centrada como hermanas dentro del shadow root. La capa de fondo usa `position:fixed; inset:0`, un velo oscuro suave (por ejemplo `rgba(0,0,0,0.32)`) y `backdrop-filter:blur(6px)` (desenfoque sutil pero claramente visible). La tarjeta no debe recibir el blur.
+- [x] Tarjeta: `width:min(760px, calc(100vw - 32px))`, `max-height:min(80vh, 660px)`, borde redondeado, fondo oscuro neutro coherente con los overlays existentes y sombra. Cabecera fija con título `Atajos de teclado` y botón `X` (`<button type="button">`, `aria-label="Cerrar ayuda"`, sin caracteres raros), fuera del área con scroll para que siempre quede visible. El cuerpo tiene `overflow-y:auto` y `overscroll-behavior:contain`.
+- [x] Las secciones se muestran en grilla de dos columnas cuando hay ancho suficiente y en una sola columna en ventanas angostas. Cada fila muestra las teclas como chips `<kbd>` y la acción como texto. Nada de imágenes, fuentes externas ni recursos de red.
+- [x] Accesibilidad y foco: la tarjeta lleva `role="dialog"`, `aria-modal="true"` y `aria-labelledby` apuntando al título. Al abrir, guardar `document.activeElement`, enfocar el botón `X` y mantener `Tab` atrapado dentro del diálogo (con la `X` como único control enfocable, `Tab`/`Shift+Tab` no salen de él). Al cerrar, devolver el foco al elemento anterior si sigue conectado; si no, al campo del overlay `Ctrl+L` si está abierto, o soltarlo.
+- [x] Clic en el fondo: listener en la capa de fondo que, si `event.target` es exactamente esa capa, llama a `closeHelp()`. Un clic en la tarjeta o en la `X` no burbujea como clic de fondo; la `X` cierra explícitamente.
+- [x] Mientras la ayuda está abierta, bloquear la interacción de fondo: los eventos de puntero y rueda sobre la capa de fondo no deben activar enlaces, botones ni scroll de la página; la rueda sobre la tarjeta desplaza solo el contenido interno. El overlay `Ctrl+L` y su menú de marcadores conservan su estado y no reaccionan mientras la ayuda está encima.
+
+### Contenido de la ayuda
+- [x] Definir las secciones y filas como datos JS (`HELP_SECTIONS`) cerca de `OVERLAY_CSS` y renderizarlas una sola vez con DOM seguro. Contenido mínimo:
+
+| Sección | Atajos |
+|---|---|
+| Navegación | `Ctrl+L`: abrir barra de URL o búsqueda · `Enter`: navegar o buscar en la barra · `Esc`: cerrar la barra o volver de la lista de marcadores · `Alt+←`: atrás · `Alt+→`: adelante · `Ctrl+R`: recargar |
+| Pestañas | `Ctrl+T`: nueva pestaña · `Ctrl+W`: cerrar pestaña (la última cierra Omowser) · `Ctrl+Tab`: siguiente pestaña · `Ctrl+Shift+Tab`: pestaña anterior |
+| Marcadores | `Ctrl+D`: guardar o actualizar la página actual · `:b`: listar marcadores (desde la barra o el inicio) · `↑`/`↓`: recorrer la lista o el menú · `Enter`: abrir marcador o ejecutar opción · `→`: abrir el menú del marcador seleccionado · `←`/`Esc`: volver o cerrar el menú · en la confirmación de borrado, `←`/`Esc` cancela y `Enter` confirma la opción seleccionada (`Cancelar` queda seleccionado por defecto) |
+| Inicio y buscador | `Tab`: ir al selector de buscador · `↑`/`↓`: cambiar de buscador en ciclo |
+| Ayuda | `F1`: abrir o cerrar la ayuda · `Esc`: cerrar la ayuda |
+
+- [x] Los textos deben coincidir con los atajos reales de `matchShortcut`, `runShortcut` y `README.md`; si durante la implementación se detecta algún atajo existente que falte, incluirlo en la sección correspondiente.
+- [x] No incluir en la tarjeta botones que ejecuten acciones: la `X` es el único control interactivo. Los cierres son la `X`, el clic en el fondo, `F1`, `Esc` y los atajos de navegador.
+
+### Teclado, cierre y coordinación con overlays
+- [x] Agregar `F1` a `matchShortcut`: sin `Ctrl`, `Alt` ni `Shift` (`code === "F1"` o `key === "F1"`) devuelve `"help"`. Debe comprobarse antes o después de los demás atajos sin interferir con `Ctrl+F1`, etc.
+- [x] Centralizar el cierre en `runShortcut`: si la acción es `"help"`, alternar la ayuda (abrir si está cerrada, cerrar si está abierta). Para cualquier otra acción, si la ayuda está abierta, cerrarla primero y después ejecutar la acción existente. Así quedan cubiertos todos los atajos, incluidos los reenviados desde iframes por `postMessage`.
+- [x] En el listener global de `keydown` (captura), mientras la ayuda esté abierta:
+  - `F1` cierra la ayuda; ignorar `event.repeat` para que mantener `F1` apretado no abra/cierre en bucle.
+  - `Escape` cierra solo la ayuda, sin cerrar ni modificar el overlay `Ctrl+L`, la lista o el menú de marcadores que estén debajo.
+  - Cualquier otro atajo de navegador (`Ctrl+L`, `Ctrl+D`, `Ctrl+R`, `Alt+←/→`, `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`) cierra la ayuda y ejecuta su acción normal.
+  - Cualquier otra tecla se consume (`preventDefault` + `stopImmediatePropagation`) y no llega a la página ni a los overlays inferiores. `Tab` mantiene el foco dentro del diálogo.
+- [x] Extender el bloqueo de `keypress`/`keyup` para que tampoco lleguen a la página eventos mientras la ayuda está abierta o se están cerrando sus overlays.
+- [x] En los handlers existentes de `focusin` y `pointerdown` del overlay `Ctrl+L`, saltear su lógica cuando la ayuda esté abierta: el foco no debe ser devuelto al campo de URL mientras se navega la ayuda, y un clic en el fondo de la ayuda no debe ocultar el overlay que está debajo. En la página de inicio la barra fijada sigue visible al cerrar la ayuda.
+- [x] Al abrir la ayuda con el overlay `Ctrl+L`, la lista de marcadores o el menú ya abiertos, no limpiar su estado: al cerrar la ayuda deben seguir como estaban y recuperar el foco correspondiente. En el inicio, `Escape` con la ayuda abierta cierra solo la ayuda; un segundo `Escape` vuelve al comportamiento normal de la barra fijada.
+- [x] En iframes, `F1` se reenvía por el mecanismo existente `postMessage({ __omowserShortcut: "help" })`; el frame principal abre la ayuda. La ayuda nunca se construye dentro de un iframe.
+- [x] Si la pestaña se cierra, se cambia de pestaña, se navega o se recarga, el documento se destruye o reemplaza y la ayuda desaparece con él. Además, el cierre explícito previo a `Ctrl+Tab`/`Ctrl+Shift+Tab` garantiza que al volver a la pestaña original la ayuda ya no esté abierta.
+- [x] No agregar mensajes IPC ni funciones en `window` para abrir/cerrar la ayuda; todo el estado y la UI son locales al `SCRIPT`.
+
+### Pista en la página de inicio
+- [x] En el frame principal, cuando `isHomePage` sea verdadero (la página local `file:`), crear una sola vez un host propio (por ejemplo `__omowser_home_help_hint__`) con shadow root cerrado y CSS vía `installStyles`. No modificar `assets/home.html` ni los archivos `home.html` del usuario.
+- [x] Mostrar abajo al centro, con `position:fixed; left:50%; bottom:14px; transform:translateX(-50%)`, el texto exacto `F1 · Atajos de teclado`, en tipografía chica (por ejemplo 12 px), color gris atenuado y adaptable a tema claro/oscuro con `@media (prefers-color-scheme: dark)`. `pointer-events:none` para no bloquear el buscador, el selector ni la selección de texto; nada de fondo, borde ni botón.
+- [x] La pista debe quedar por debajo de la capa de blur de la ayuda (se ve desenfocada cuando el cartel está abierto) y no debe aparecer en páginas `http(s)` ni en iframes. Debe verse también con `home.html` existentes de versiones anteriores y con plantillas editadas por el usuario, siempre que la página siga siendo el inicio local.
+- [x] No depender de que `document.body` exista al ejecutar el script: agregar los hosts a `document.documentElement` (o esperar `DOMContentLoaded` si hace falta) y tolerar que el documento se esté cargando.
+
+### Tests y verificación automática
+- [x] Mantener los 37 tests existentes en verde.
+- [x] Agregar tests Rust en `src/tabs.rs` que comprueben que `SCRIPT` incluye: la acción `"help"` asociada a `F1`, las cinco secciones de la tabla, los textos de la pista del inicio, el botón/etiqueta de cierre y la comprobación de clic en la capa de fondo. No agregar dependencias ni un harness JS nuevo.
+- [x] Verificar con `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release` y una ejecución con `cargo run --release`.
+- [x] Si en la prueba manual `F1` no llegara al `keydown` de la página porque WebView2 lo intercepta, agregar el manejo nativo de `AcceleratorKeyPressed` en el WebView activo (mismas bindings `webview2-com`/`windows` ya usadas, sin crates nuevos) para inyectar la misma ayuda, sin duplicar el toggle. Confirmar primero el camino simple por `SCRIPT`.
+
+### Documentación, medición y cierre
+- [x] Actualizar `README.md` al cerrar: agregar `F1` a la tabla de atajos, describir el popup (secciones, `X`, clic en el fondo, `Esc`, `F1`, cierre al manipular pestañas) y la pista `F1 · Atajos de teclado` del inicio, aclarando que se inyecta también en `home.html` personalizados.
+- [x] Medir y documentar en `docs/consumo-recursos.md`: delta de tamaño de `target\release\omowser.exe` respecto de `557.568 bytes` de 1.2.0 y consumo (Working Set, Private Bytes, procesos y CPU) con el inicio y la ayuda abierta/cerrada. La ayuda es DOM dentro del WebView activo: no debe agregar procesos ni WebViews.
+- [x] Al cerrar, solo tras la confirmación del usuario: actualizar `PLAN.md` (marcar tareas), `STATUS.md` (versión actual `1.3.0`, estructura y notas), llevar `Cargo.toml`/`Cargo.lock` a `1.3.0`, hacer commit, crear el tag `v1.3.0` y ejecutar `git push && git push --tags`.
+
+### Orden sugerido
+1. Constantes de capas, UI/CSS de la ayuda, secciones y pista del inicio dentro de `SCRIPT`.
+2. Estado de apertura/cierre, teclado, clic en el fondo, foco y coordinación con los handlers del overlay `Ctrl+L`; `F1` en `matchShortcut` y cierre centralizado en `runShortcut`.
+3. Tests Rust de presencia en el script y verificación automática completa.
+4. Prueba manual del usuario, documentación, mediciones y cierre de versión.
+
+### Verificación manual del usuario (antes de commit/tag)
+- [x] En el inicio y en una web `https`, `F1` abre el cartel por delante de la pestaña actual: la tarjeta está centrada, no ocupa toda la pantalla y el fondo se ve atenuado y desenfocado de forma sutil pero clara.
+- [x] La `X` cierra con el mouse; `Esc` cierra; `F1` de nuevo cierra; mantener `F1` apretado no hace parpadear el cartel; clic en el fondo cierra el cartel.
+- [x] Un clic dentro de la tarjeta no cierra; clic en el fondo con el overlay `Ctrl+L` abierto en una web solo cierra la ayuda (el overlay sigue abierto y recupera foco); en el inicio la barra fijada sigue visible.
+- [x] Con la ayuda abierta, teclas comunes (letras, `Espacio`, flechas, `Enter`) no llegan a la página ni mueven la selección de la barra o del menú de marcadores que estén debajo; la rueda sobre el fondo no desplaza la página y el contenido de la tarjeta sí se desplaza si no entra completo.
+- [x] `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` y `Ctrl+Shift+Tab` con la ayuda abierta cierran la ayuda y ejecutan la acción; al volver a la pestaña original la ayuda no reaparece. `Ctrl+L`, `Ctrl+D`, `Ctrl+R` y `Alt+←/→` también la cierran y hacen lo suyo.
+- [x] Con el foco dentro de un iframe, `F1` abre la ayuda del frame principal; en ventanas angostas las secciones pasan a una columna y la `X` sigue visible.
+- [x] La ayuda se ve y funciona en un sitio con CSP estricta (`style-src` sin `unsafe-inline`).
+- [x] En el inicio, abajo al centro se lee `F1 · Atajos de teclado` de forma minimalista, se adapta a tema claro/oscuro, no bloquea clics ni selección, aparece con un `home.html` existente/editado y no aparece en webs externas; queda desenfocada cuando se abre la ayuda.
+- [x] Todos los atajos existentes (`Ctrl+T/W/Tab/Shift+Tab`, `Ctrl+L`, `:b`, menú de marcadores, `Ctrl+D`, `Alt+←/→`, `Ctrl+R`), la página de inicio, el selector de buscador, la hibernación y el bloqueador siguen funcionando sin regresiones.

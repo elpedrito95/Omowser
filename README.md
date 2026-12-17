@@ -39,6 +39,7 @@ cargo build --release
 | `Ctrl+D` | Guardar o actualizar la página actual en marcadores (muestra un aviso de 2 s) |
 | `Alt+Left` / `Alt+Right` | Atrás / adelante |
 | `Ctrl+R` | Recargar |
+| `F1` | Abrir o cerrar la ayuda de atajos de teclado |
 
 Los atajos funcionan también cuando el foco está dentro de un iframe: el iframe los reenvía al frame principal.
 
@@ -50,6 +51,16 @@ Reglas de navegación del overlay:
 - En cualquier otro caso busca en el buscador por defecto (DuckDuckGo Lite de fábrica).
 
 En la lista de marcadores, `→` abre un menú sobre la entrada seleccionada. `Eliminar bookmark` pide confirmación (`Cancelar` queda seleccionado por defecto); `Fijar bookmark` mueve el marcador al principio de la lista y, si ya estaba fijado, la opción pasa a ser `Desfijar bookmark`. Se pueden fijar varios marcadores: todos aparecen primero y el último fijado queda arriba. Al desfijar, el marcador pasa al comienzo de los no fijados.
+
+## Ayuda de atajos (`F1`)
+
+`F1` abre o cierra un cartel con todos los atajos agrupados en cinco secciones: Navegación, Pestañas, Marcadores, Inicio y buscador, y Ayuda. Se inyecta en la pestaña activa (shadow root cerrado), centrado y sin ocupar toda la pantalla, con el fondo atenuado y desenfocado. La tarjeta usa tres columnas en ventanas normales (dos o una en ventanas angostas) y un diseño compacto para que todo entre sin scroll en el tamaño habitual.
+
+- Se cierra con la `X`, con clic en el fondo, con `Escape`, con `F1` de nuevo (mantener `F1` apretado no alterna en bucle) o con cualquier otro atajo de navegador (`Ctrl+L`, `Ctrl+D`, `Ctrl+R`, `Alt+←/→`, `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`): primero se cierra la ayuda y luego se ejecuta la acción.
+- Mientras está abierta bloquea el teclado y la rueda sobre el fondo, atrapa `Tab` en la `X` y conserva el estado del overlay `Ctrl+L`, de la lista de marcadores y del menú que estén debajo; al cerrarla se devuelve el foco correspondiente.
+- En iframes `F1` se reenvía al frame principal, que abre la ayuda.
+
+En la página de inicio, abajo al centro se muestra la pista `F1 · Atajos de teclado`, inyectada por Omowser en un shadow root cerrado: no modifica `home.html` y aparece también en archivos existentes o personalizados. No bloquea clics ni la selección, se adapta a tema claro/oscuro y queda desenfocada cuando la ayuda está abierta; no aparece en webs `http(s)` ni en iframes.
 
 ## Página de inicio y buscador
 
@@ -113,14 +124,14 @@ Reglas por archivo:
 ## Seguridad y robustez
 
 - El IPC nativo que recibe atajos, acciones de marcadores y configuración del buscador valida el `id` de la pestaña y la URL del documento remitente (`source`): solo se aceptan mensajes de la pestaña activa y de su documento principal, no de iframes ni de URLs arbitrarias. El cambio de buscador solo se acepta desde la página de inicio local (`home.html`). Las acciones de eliminar/fijar resuelven el marcador por URL canónica en el almacenamiento nativo, sin confiar en índices ni títulos enviados por la página.
-- El overlay y los avisos usan shadow DOM cerrado y estilos mediante `CSSStyleSheet`/`adoptedStyleSheets` con fallback a `<style>`, para funcionar en sitios con CSP estricta.
+- El overlay, los avisos, la ayuda `F1` y la pista del inicio usan shadow DOM cerrado y estilos mediante `CSSStyleSheet`/`adoptedStyleSheets` con fallback a `<style>`, para funcionar en sitios con CSP estricta. La ayuda y la pista son DOM local al script inyectado: no agregan procesos, WebViews, mensajes IPC ni funciones globales nuevas.
 - `[profile.release]` usa optimización por tamaño (`opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"`, `codegen-units = 1`).
 
 ## Estructura del proyecto
 
 - `src/main.rs`: bucle de eventos, cierre, resize, foco y temporizador de hibernación.
 - `src/window.rs`: ventana nativa centrada al 80 % de la pantalla.
-- `src/tabs.rs`: pestañas, `WebContext` compartido, IPC validado, overlay, avisos, hibernación y bloqueo.
+- `src/tabs.rs`: pestañas, `WebContext` compartido, IPC validado, overlay, avisos, ayuda `F1`, pista del inicio, hibernación y bloqueo.
 - `src/blocker.rs`: carga y recarga de `blocklist.txt` e intercepción WebView2.
 - `src/storage.rs`: rutas de datos con fallback, persistencia atómica y marcadores.
 - `src/config.rs`: `Config`, buscadores admitidos (`SearchEngine`) y lectura/escritura de `config.txt`.

@@ -915,6 +915,9 @@ const SCRIPT: &str = r##"
     const code = event.code;
     const key = event.key;
 
+    if (!ctrl && !alt && !shift && (code === "F1" || key === "F1")) {
+      return "help";
+    }
     if (ctrl && !alt && !shift && (code === "KeyL" || key === "l" || key === "L")) {
       return "url";
     }
@@ -999,6 +1002,63 @@ const SCRIPT: &str = r##"
     shadow.appendChild(style);
   }
 
+  // Capas explícitas para que la ayuda quede siempre por encima del overlay,
+  // del toast y de la pista del inicio, sin depender del orden del DOM.
+  const Z_HOME_HINT = 2147483640;
+  const Z_OVERLAY = 2147483645;
+  const Z_TOAST = 2147483646;
+  const Z_HELP = 2147483647;
+
+  const HELP_SECTIONS = [
+    {
+      title: "Navegación",
+      rows: [
+        { keys: ["Ctrl+L"], text: "Abrir barra de URL o búsqueda" },
+        { keys: ["Enter"], text: "Navegar o buscar en la barra" },
+        { keys: ["Esc"], text: "Cerrar la barra o volver a la lista" },
+        { keys: ["Alt+←"], text: "Atrás" },
+        { keys: ["Alt+→"], text: "Adelante" },
+        { keys: ["Ctrl+R"], text: "Recargar" }
+      ]
+    },
+    {
+      title: "Pestañas",
+      rows: [
+        { keys: ["Ctrl+T"], text: "Nueva pestaña" },
+        { keys: ["Ctrl+W"], text: "Cerrar pestaña (la última cierra Omowser)" },
+        { keys: ["Ctrl+Tab"], text: "Siguiente pestaña" },
+        { keys: ["Ctrl+Shift+Tab"], text: "Pestaña anterior" }
+      ]
+    },
+    {
+      title: "Marcadores",
+      rows: [
+        { keys: ["Ctrl+D"], text: "Guardar o actualizar la página actual" },
+        { keys: [":b"], text: "Listar marcadores (barra o inicio)" },
+        { keys: ["↑", "↓"], text: "Recorrer la lista o el menú" },
+        { keys: ["Enter"], text: "Abrir marcador o ejecutar opción" },
+        { keys: ["→"], text: "Abrir menú del marcador" },
+        { keys: ["←", "Esc"], text: "Volver o cerrar el menú" },
+        { keys: ["←", "Esc"], text: "Cancelar en la confirmación" },
+        { keys: ["Enter"], text: "Confirmar opción (Cancelar por defecto)" }
+      ]
+    },
+    {
+      title: "Inicio y buscador",
+      rows: [
+        { keys: ["Tab"], text: "Ir al selector de buscador" },
+        { keys: ["↑", "↓"], text: "Cambiar de buscador en ciclo" }
+      ]
+    },
+    {
+      title: "Ayuda",
+      rows: [
+        { keys: ["F1"], text: "Abrir o cerrar la ayuda" },
+        { keys: ["Esc"], text: "Cerrar la ayuda" }
+      ]
+    }
+  ];
+
   const OVERLAY_CSS = [
     ":host {",
     "  position:fixed;",
@@ -1006,7 +1066,7 @@ const SCRIPT: &str = r##"
     "  left:50%;",
     "  transform:translateX(-50%);",
     "  width:min(680px, calc(100vw - 24px));",
-    "  z-index:2147483647;",
+    "  z-index:" + Z_OVERLAY + ";",
     "  display:none;",
     "}",
     ":host(.home) {",
@@ -1112,7 +1172,7 @@ const SCRIPT: &str = r##"
     "  left:50%;",
     "  bottom:26px;",
     "  transform:translateX(-50%);",
-    "  z-index:2147483647;",
+    "  z-index:" + Z_TOAST + ";",
     "  display:none;",
     "  pointer-events:none;",
     "}",
@@ -1131,7 +1191,150 @@ const SCRIPT: &str = r##"
     "}"
   ].join("\n");
 
+  const HOME_HINT_CSS = [
+    ":host {",
+    "  position:fixed;",
+    "  left:50%;",
+    "  bottom:14px;",
+    "  transform:translateX(-50%);",
+    "  z-index:" + Z_HOME_HINT + ";",
+    "  pointer-events:none;",
+    "  user-select:none;",
+    "}",
+    ".hint {",
+    "  color:rgba(60,60,67,0.62);",
+    "  font:12px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "  white-space:nowrap;",
+    "}",
+    "@media (prefers-color-scheme: dark) {",
+    "  .hint { color:rgba(235,235,245,0.55); }",
+    "}"
+  ].join("\n");
+
+  const HELP_CSS = [
+    ":host {",
+    "  position:fixed;",
+    "  inset:0;",
+    "  z-index:" + Z_HELP + ";",
+    "  display:none;",
+    "  pointer-events:none;",
+    "}",
+    ".backdrop {",
+    "  position:fixed;",
+    "  inset:0;",
+    "  background:rgba(0,0,0,0.32);",
+    "  backdrop-filter:blur(6px);",
+    "  -webkit-backdrop-filter:blur(6px);",
+    "  pointer-events:auto;",
+    "}",
+    ".card {",
+    "  position:fixed;",
+    "  top:50%;",
+    "  left:50%;",
+    "  transform:translate(-50%, -50%);",
+    "  width:min(760px, calc(100vw - 32px));",
+    "  max-height:min(80vh, 660px);",
+    "  display:flex;",
+    "  flex-direction:column;",
+    "  overflow:hidden;",
+    "  background:rgba(28,28,30,0.98);",
+    "  color:#f5f5f5;",
+    "  border:1px solid rgba(255,255,255,0.22);",
+    "  border-radius:12px;",
+    "  box-shadow:0 18px 60px rgba(0,0,0,0.55);",
+    "  font:14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "  pointer-events:auto;",
+    "}",
+    ".head {",
+    "  flex:0 0 auto;",
+    "  display:flex;",
+    "  align-items:center;",
+    "  justify-content:space-between;",
+    "  gap:8px;",
+    "  padding:10px 16px;",
+    "  border-bottom:1px solid rgba(255,255,255,0.12);",
+    "}",
+    ".title {",
+    "  margin:0;",
+    "  color:#f5f5f5;",
+    "  font-size:16px;",
+    "  font-weight:600;",
+    "}",
+    ".close {",
+    "  width:28px;",
+    "  height:28px;",
+    "  display:flex;",
+    "  align-items:center;",
+    "  justify-content:center;",
+    "  padding:0;",
+    "  border:0;",
+    "  border-radius:6px;",
+    "  background:transparent;",
+    "  color:#c7c7cc;",
+    "  cursor:pointer;",
+    "  font:15px/1 system-ui, -apple-system, 'Segoe UI', sans-serif;",
+    "}",
+    ".close:hover, .close:focus-visible {",
+    "  background:rgba(255,255,255,0.12);",
+    "  color:#ffffff;",
+    "  outline:0;",
+    "}",
+    ".body {",
+    "  flex:1 1 auto;",
+    "  padding:10px 16px 12px;",
+    "  overflow-y:auto;",
+    "  overscroll-behavior:contain;",
+    "}",
+    ".sections {",
+    "  display:grid;",
+    "  grid-template-columns:repeat(3, minmax(0, 1fr));",
+    "  gap:10px 18px;",
+    "}",
+    "@media (max-width: 720px) {",
+    "  .sections { grid-template-columns:repeat(2, minmax(0, 1fr)); }",
+    "}",
+    "@media (max-width: 520px) {",
+    "  .sections { grid-template-columns:1fr; }",
+    "}",
+    ".section-title {",
+    "  margin:0 0 5px;",
+    "  color:#8ab4f8;",
+    "  font-size:11px;",
+    "  font-weight:600;",
+    "  letter-spacing:0.05em;",
+    "  text-transform:uppercase;",
+    "}",
+    ".row {",
+    "  display:flex;",
+    "  align-items:flex-start;",
+    "  gap:8px;",
+    "  padding:2px 0;",
+    "}",
+    ".keys {",
+    "  display:flex;",
+    "  flex-wrap:wrap;",
+    "  gap:3px;",
+    "  flex:0 0 auto;",
+    "}",
+    "kbd {",
+    "  display:inline-block;",
+    "  padding:1px 5px;",
+    "  border:1px solid rgba(255,255,255,0.28);",
+    "  border-radius:4px;",
+    "  background:rgba(255,255,255,0.08);",
+    "  color:#f5f5f5;",
+    "  font:11px/1.25 ui-monospace, SFMono-Regular, Consolas, monospace;",
+    "  white-space:nowrap;",
+    "}",
+    ".action {",
+    "  color:#e5e5ea;",
+    "  font-size:12px;",
+    "  line-height:1.35;",
+    "}"
+  ].join("\n");
+
   let host = null;
+  let overlayShadow = null;
   let input = null;
   let list = null;
   let menu = null;
@@ -1152,6 +1355,18 @@ const SCRIPT: &str = r##"
   let toastHost = null;
   let toastBox = null;
   let toastTimer = null;
+
+  let helpHost = null;
+  let helpShadow = null;
+  let helpBackdrop = null;
+  let helpCard = null;
+  let helpBody = null;
+  let helpCloseButton = null;
+  let helpOpen = false;
+  let helpPendingOpen = false;
+  let helpPreviousFocus = null;
+  let helpPressedKeys = new Set();
+  let homeHintHost = null;
 
   function ensureToast() {
     if (toastHost && toastBox) return true;
@@ -1204,6 +1419,188 @@ const SCRIPT: &str = r##"
     } catch (e) {}
   };
 
+  function ensureHomeHint() {
+    if (!isHomePage || homeHintHost) return;
+    const root = document.documentElement || document.head || document.body;
+    if (!root) return;
+    homeHintHost = document.createElement("div");
+    homeHintHost.id = "__omowser_home_help_hint__";
+    const shadow = homeHintHost.attachShadow({ mode: "closed" });
+    installStyles(shadow, HOME_HINT_CSS);
+    const hint = document.createElement("div");
+    hint.className = "hint";
+    hint.textContent = "F1 · Atajos de teclado";
+    shadow.appendChild(hint);
+    root.appendChild(homeHintHost);
+  }
+
+  function ensureHelp() {
+    if (helpHost) return true;
+
+    const root = document.documentElement || document.head || document.body;
+    if (!root) return false;
+
+    helpHost = document.createElement("div");
+    helpHost.id = "__omowser_help__";
+    helpHost.style.display = "none";
+    const shadow = helpHost.attachShadow({ mode: "closed" });
+    helpShadow = shadow;
+    installStyles(shadow, HELP_CSS);
+
+    const backdrop = document.createElement("div");
+    backdrop.className = "backdrop";
+    backdrop.addEventListener("click", function (event) {
+      if (event.target === backdrop) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeHelp();
+      }
+    });
+    backdrop.addEventListener("pointerdown", function (event) {
+      event.preventDefault();
+    });
+    backdrop.addEventListener("wheel", function (event) {
+      event.preventDefault();
+    }, { passive: false });
+    helpBackdrop = backdrop;
+    shadow.appendChild(backdrop);
+
+    const card = document.createElement("div");
+    card.className = "card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-labelledby", "omowser-help-title");
+    card.addEventListener("pointerdown", function (event) {
+      event.stopPropagation();
+    });
+    card.addEventListener("click", function (event) {
+      event.stopPropagation();
+    });
+    card.addEventListener("wheel", function (event) {
+      if (!helpBody || event.composedPath().indexOf(helpBody) === -1) {
+        event.preventDefault();
+      }
+    }, { passive: false });
+    helpCard = card;
+
+    const head = document.createElement("div");
+    head.className = "head";
+
+    const title = document.createElement("h2");
+    title.className = "title";
+    title.id = "omowser-help-title";
+    title.textContent = "Atajos de teclado";
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "close";
+    close.setAttribute("aria-label", "Cerrar ayuda");
+    close.textContent = "X";
+    close.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeHelp();
+    });
+    helpCloseButton = close;
+
+    head.appendChild(title);
+    head.appendChild(close);
+    card.appendChild(head);
+
+    const body = document.createElement("div");
+    body.className = "body";
+    const sections = document.createElement("div");
+    sections.className = "sections";
+
+    HELP_SECTIONS.forEach(function (section) {
+      const block = document.createElement("section");
+      block.className = "section";
+
+      const heading = document.createElement("h3");
+      heading.className = "section-title";
+      heading.textContent = section.title;
+      block.appendChild(heading);
+
+      section.rows.forEach(function (row) {
+        const line = document.createElement("div");
+        line.className = "row";
+
+        const keys = document.createElement("div");
+        keys.className = "keys";
+        row.keys.forEach(function (key) {
+          const chip = document.createElement("kbd");
+          chip.textContent = key;
+          keys.appendChild(chip);
+        });
+
+        const action = document.createElement("div");
+        action.className = "action";
+        action.textContent = row.text;
+
+        line.appendChild(keys);
+        line.appendChild(action);
+        block.appendChild(line);
+      });
+
+      sections.appendChild(block);
+    });
+
+    body.appendChild(sections);
+    helpBody = body;
+    card.appendChild(body);
+
+    shadow.appendChild(card);
+    root.appendChild(helpHost);
+    return true;
+  }
+
+  function openHelp() {
+    if (helpOpen) return;
+    if (!ensureHelp()) {
+      if (!helpPendingOpen && document.readyState === "loading") {
+        helpPendingOpen = true;
+        document.addEventListener("DOMContentLoaded", function () {
+          helpPendingOpen = false;
+          openHelp();
+        }, { once: true });
+      }
+      return;
+    }
+
+    if (overlayShadow && overlayShadow.activeElement) {
+      helpPreviousFocus = overlayShadow.activeElement;
+    } else {
+      helpPreviousFocus = document.activeElement;
+    }
+    helpOpen = true;
+    helpHost.style.display = "block";
+    if (helpBody) helpBody.scrollTop = 0;
+    try {
+      if (helpCloseButton) helpCloseButton.focus();
+    } catch (e) {}
+  }
+
+  function closeHelp() {
+    if (!helpOpen) return;
+    helpOpen = false;
+    if (helpHost) helpHost.style.display = "none";
+    const previous = helpPreviousFocus;
+    helpPreviousFocus = null;
+    if (previous && previous.isConnected && typeof previous.focus === "function") {
+      try {
+        previous.focus();
+      } catch (e) {}
+    } else if (open && input) {
+      try {
+        input.focus();
+      } catch (e) {}
+    } else if (document.activeElement && typeof document.activeElement.blur === "function") {
+      try {
+        document.activeElement.blur();
+      } catch (e) {}
+    }
+  }
+
   function ensureUi() {
     if (host) return true;
 
@@ -1217,6 +1614,7 @@ const SCRIPT: &str = r##"
     root.appendChild(host);
 
     const shadow = host.attachShadow({ mode: "closed" });
+    overlayShadow = shadow;
     installStyles(shadow, OVERLAY_CSS);
 
     const box = document.createElement("div");
@@ -1663,6 +2061,17 @@ const SCRIPT: &str = r##"
   }
 
   function runShortcut(action) {
+    if (action === "help") {
+      if (helpOpen) {
+        closeHelp();
+      } else {
+        openHelp();
+      }
+      return;
+    }
+    // Cualquier otro atajo cierra primero la ayuda y luego ejecuta la acción.
+    if (helpOpen) closeHelp();
+
     if (action === "url") {
       if (open) {
         if (bookmarkListOpen) {
@@ -1718,7 +2127,43 @@ const SCRIPT: &str = r##"
   // evento se ve con target = host (un div), y sitios como DuckDuckGo enfocan
   // su propio buscador al detectar teclas "fuera" de un input.
   window.addEventListener("keydown", function (event) {
+    const keyId = event.code || event.key || "";
+    if (helpOpen) helpPressedKeys.add(keyId);
+
     const action = matchShortcut(event);
+    if (action === "help") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) {
+        helpPressedKeys.add(keyId);
+        runShortcut("help");
+      }
+      return;
+    }
+    if (helpOpen) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.key === "Escape") {
+        closeHelp();
+        return;
+      }
+      if (action) {
+        runShortcut(action);
+        return;
+      }
+      if (event.key === "Tab") {
+        try {
+          if (helpCloseButton) helpCloseButton.focus();
+        } catch (e) {}
+        return;
+      }
+      if ((event.key === "Enter" || event.key === " ") &&
+          helpShadow && helpShadow.activeElement === helpCloseButton) {
+        if (!event.repeat) closeHelp();
+        return;
+      }
+      return;
+    }
     if (action) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1780,7 +2225,13 @@ const SCRIPT: &str = r##"
 
   ["keypress", "keyup"].forEach(function (type) {
     window.addEventListener(type, function (event) {
-      if (isOverlayEvent(event)) event.stopImmediatePropagation();
+      const keyId = event.code || event.key || "";
+      const inHelp = helpOpen || (helpHost !== null &&
+        event.composedPath().indexOf(helpHost) !== -1);
+      if (isOverlayEvent(event) || inHelp || helpPressedKeys.has(keyId)) {
+        event.stopImmediatePropagation();
+        if (type === "keyup") helpPressedKeys.delete(keyId);
+      }
     }, true);
   });
 
@@ -1788,6 +2239,18 @@ const SCRIPT: &str = r##"
   // devolverlo al campo de URL. En el inicio la barra está fijada y puede
   // perder el foco (Escape, clic fuera o el selector de buscador).
   document.addEventListener("focusin", function (event) {
+    if (helpOpen) {
+      const path = event.composedPath();
+      if (helpHost === null || path.indexOf(helpHost) === -1) {
+        try {
+          if (helpCloseButton &&
+              (!helpShadow || helpShadow.activeElement !== helpCloseButton)) {
+            helpCloseButton.focus();
+          }
+        } catch (e) {}
+      }
+      return;
+    }
     if (!open || host === null) return;
     const path = event.composedPath();
     if (path.indexOf(host) !== -1) return;
@@ -1804,6 +2267,7 @@ const SCRIPT: &str = r##"
   });
 
   window.addEventListener("pointerdown", function (event) {
+    if (helpOpen) return;
     if (open && host && !event.composedPath().includes(host)) {
       if (isHomePage) {
         if (bookmarkListOpen) {
@@ -1824,9 +2288,14 @@ const SCRIPT: &str = r##"
   }
 
   if (isHomePage) {
+    ensureHomeHint();
     if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", openHomeOverlay, { once: true });
+      document.addEventListener("DOMContentLoaded", function () {
+        ensureHomeHint();
+        openHomeOverlay();
+      }, { once: true });
     } else {
+      ensureHomeHint();
       openHomeOverlay();
     }
   }
@@ -1952,5 +2421,66 @@ mod tests {
         assert!(script.ends_with(
             "window.__omowserSetSearchUrl(\"https://search.test/?q=\\\"x\\\"\\\\y\\n\", \"Buscador \\\"raro\\\" \\\\\");"
         ));
+    }
+
+    #[test]
+    fn script_incluye_atajo_f1_y_accion_help() {
+        assert!(
+            SCRIPT.contains("if (!ctrl && !alt && !shift && (code === \"F1\" || key === \"F1\"))")
+        );
+        assert!(SCRIPT.contains("return \"help\";"));
+        assert!(SCRIPT.contains("if (action === \"help\")"));
+        assert!(SCRIPT.contains("postMessage({ __omowserShortcut: action }"));
+    }
+
+    #[test]
+    fn script_incluye_las_cinco_secciones_de_ayuda() {
+        for title in [
+            "Navegación",
+            "Pestañas",
+            "Marcadores",
+            "Inicio y buscador",
+            "Ayuda",
+        ] {
+            assert!(
+                SCRIPT.contains(&format!("title: \"{title}\"")),
+                "falta la sección {title}"
+            );
+        }
+        for text in [
+            "Abrir barra de URL o búsqueda",
+            "Navegar o buscar en la barra",
+            "Cerrar la barra o volver a la lista",
+            "Cerrar pestaña (la última cierra Omowser)",
+            "Listar marcadores (barra o inicio)",
+            "Abrir menú del marcador",
+            "Confirmar opción (Cancelar por defecto)",
+            "Ir al selector de buscador",
+            "Cambiar de buscador en ciclo",
+            "Abrir o cerrar la ayuda",
+        ] {
+            assert!(SCRIPT.contains(text), "falta el texto: {text}");
+        }
+    }
+
+    #[test]
+    fn script_incluye_pista_de_inicio() {
+        assert!(SCRIPT.contains("__omowser_home_help_hint__"));
+        assert!(SCRIPT.contains("F1 · Atajos de teclado"));
+        assert!(SCRIPT.contains("if (!isHomePage || homeHintHost) return;"));
+        assert!(SCRIPT.contains("bottom:14px"));
+    }
+
+    #[test]
+    fn script_incluye_cierre_y_clic_en_fondo_de_ayuda() {
+        assert!(SCRIPT.contains("__omowser_help__"));
+        assert!(SCRIPT.contains("Atajos de teclado"));
+        assert!(SCRIPT.contains("\"Cerrar ayuda\""));
+        assert!(SCRIPT.contains("close.textContent = \"X\";"));
+        assert!(SCRIPT.contains("card.setAttribute(\"role\", \"dialog\")"));
+        assert!(SCRIPT.contains("card.setAttribute(\"aria-modal\", \"true\")"));
+        assert!(SCRIPT.contains("card.setAttribute(\"aria-labelledby\""));
+        assert!(SCRIPT.contains("if (event.target === backdrop)"));
+        assert!(SCRIPT.contains("backdrop-filter:blur(6px)"));
     }
 }

@@ -286,6 +286,28 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 
 - **Tamaño de ejecutables:** `target\release\omowser.exe`: 557.568 bytes (0,54 MB), +20.480 bytes (+3,8 %) respecto de los 537.088 bytes de la v1.1.0 por la página de inicio local, la configuración de buscadores y el manejo IPC de `file:`.
 
+## Versión 1.3.0 — Ayuda de atajos de teclado con F1
+
+- **Fecha/hora:** 2026-12-17 20:10:30
+- **Código:** ayuda `F1` inyectada en el `SCRIPT` de `src/tabs.rs` (shadow root cerrado, cinco secciones, fondo con `backdrop-filter:blur(6px)`, cierre con `X`/clic en el fondo/`Esc`/`F1`/atajos, bloqueo de teclado y rueda, foco atrapado y coordinación con el overlay `Ctrl+L`) y pista `F1 · Atajos de teclado` en la página de inicio. Sin IPC, procesos ni WebViews nuevos.
+- **Escenario:** build `target\release\omowser.exe`, app abierta en la página de inicio local, sin interacción, con `bookmarks.txt` y `blocklist.txt` existentes y el perfil portable existente. Se mide con la ayuda cerrada y luego abierta con `F1`.
+
+| Métrica | Ayuda cerrada | Ayuda abierta |
+|---|---:|---:|
+| CPU app (% total, 8 lógicos) | 0,02 % | 0,04 % |
+| CPU app (% de un núcleo) | 0,13 % | 0,31 % |
+| Working Set promedio (app + WebView2) | 340,1 MB | 354,9 MB |
+| Working Set máximo | 348,7 MB | 354,9 MB |
+| Private Bytes promedio | 155,2 MB | 185,4 MB |
+| Private Bytes máximo | 156,0 MB | 204,4 MB |
+| Procesos (app + WebView2) | 7 | 7 |
+| Working Set solo proceso `omowser` | 20,1 MB | 20,1 MB |
+| Private Bytes solo proceso `omowser` | 3,3 MB | 3,3 MB |
+| Working Set WebView2 | 328,6 MB | 334,7 MB |
+| Private Bytes WebView2 | 152,7 MB | 179,3 MB |
+
+- **Tamaño de ejecutables:** `target\release\omowser.exe`: 570.880 bytes (0,54 MB), +13.312 bytes (+2,4 %) respecto de los 557.568 bytes de la v1.2.0 por el CSS/secciones de la ayuda, la coordinación de teclado/foco y la pista del inicio.
+
 ## Observaciones
 
 - La etapa 2 no incrementó el consumo de forma medible: las diferencias están dentro de la variación normal entre corridas (caché de WebView2, red y carga del sistema).
@@ -313,4 +335,7 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 - **Versión 1.2.0:** el consumo baja respecto de la v1.1.0 (346,3 MB Working Set y 156,6 MB Private Bytes frente a 418,5 MB / 241,9 MB) porque el inicio local no descarga DuckDuckGo ni recursos de red; el proceso propio `omowser` sigue en ~20 MB / 3,3 MB y se mantienen 7 procesos.
 - **Versión 1.2.0:** el ejecutable release queda en 557.568 bytes (0,54 MB), +20.480 bytes (+3,8 %) respecto de la v1.1.0.
 - **Versión 1.2.0:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (37/37) y `cargo build --release` en verde. Verificación manual realizada por el usuario; versión cerrada con el tag `v1.2.0`.
+- **Versión 1.3.0:** la ayuda es DOM dentro del WebView activo: con el cartel abierto no cambian los procesos (7) ni el proceso propio `omowser` (~20 MB / 3,3 MB); el aumento de Working Set (+14,8 MB) y Private Bytes (+30,2 MB) corresponde al shadow root con la tarjeta de secciones y al desenfoque del fondo del WebView2, y el CPU sigue por debajo del 0,1 % del total.
+- **Versión 1.3.0:** el ejecutable release queda en 570.880 bytes (0,54 MB), +13.312 bytes (+2,4 %) respecto de la v1.2.0.
+- **Versión 1.3.0:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (41/41) y `cargo build --release` en verde. Verificación manual realizada por el usuario; versión cerrada con el tag `v1.3.0`.
 - **Fin de la hoja de ruta:** todas las etapas están implementadas; las próximas secciones, si las hay, se agregan a este archivo con el mismo formato.
