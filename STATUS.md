@@ -1,6 +1,6 @@
 # STATUS.md
 
-- **Etapa actual:** Etapa 3 completada (incluye normalización de URL y aislamiento de teclado del overlay `Ctrl+L`, probados por el usuario). Etapa 4 pendiente.
+- **Etapa actual:** Etapa 4 implementada y medida (hibernación automática), pendiente de prueba personal del usuario para commit/tag `v0.4-etapa4`/push. Etapa 5 pendiente.
 - **Qué funciona:**
   - Ventana nativa de Windows sin menú, centrada y al 80 % de la pantalla.
   - Multi-pestaña con un único `WebContext` compartido: `Ctrl+T` (nueva), `Ctrl+W` (cerrar), `Ctrl+Tab` (siguiente) y `Ctrl+Shift+Tab` (anterior).
@@ -16,11 +16,13 @@
     - En cualquier otro caso (con espacios, sin punto y sin esquema) busca en DuckDuckGo.
   - `Alt+Left` (atrás), `Alt+Right` (adelante) y `Ctrl+R` (recargar).
   - Foco de teclado corregido: el WebView2 recibe las teclas sin necesidad de hacer clic.
+  - Hibernación automática: cada pestaña registra su último uso; si una pestaña en segundo plano supera 5 minutos de inactividad se destruye su `WebView` conservando URL y título en memoria, y al volver a activarla se recrea el `WebView` cargando la URL automáticamente. El bucle de eventos despierta con `ControlFlow::WaitUntil` en el próximo vencimiento.
 - **Estructura de `src/`:**
-  - `main.rs`: event loop, cierre de ventana, resize y eventos de usuario.
+  - `main.rs`: event loop, cierre de ventana, resize, eventos de usuario y temporizador de hibernación (`StartCause::ResumeTimeReached`).
   - `window.rs`: creación de la ventana nativa (tamaño, centrado, oculta hasta tener la primera pestaña).
-  - `tabs.rs`: pestañas, `WebContext` compartido, título, IPC de atajos y script inyectado (overlay + atajos + normalización de URL).
+  - `tabs.rs`: pestañas, `WebContext` compartido, título, hibernación (`last_used`, `hibernate_expired`, `next_hibernation`), IPC de atajos y script inyectado (overlay + atajos + normalización de URL).
 - **Notas:**
   - Etapas 1 y 2 no tienen tag; los tags se crean a partir de `v0.3-etapa3`.
-  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad.
-- **Próximo paso exacto:** Etapa 4 — hibernación automática: registrar el último uso de cada pestaña, destruir el `WebView` de las pestañas en segundo plano tras 5 minutos de inactividad conservando URL y título, y recrearlo al volver a seleccionarla.
+  - Regla nueva de `AGENTS.md`: no se commitea ni se hace push hasta que el usuario pruebe personalmente cada funcionalidad. La Etapa 4 está a la espera de esa prueba; el tag `v0.4-etapa4` se crea al cerrarla.
+  - Medición de Etapa 4 en `docs/consumo-recursos.md`: con 3 pestañas y 2 hibernadas baja a 336,6 MB Working Set / 200,4 MB Private Bytes / 7 procesos (vs. 659,4 MB / 402,6 MB / 9 con 3 activas).
+- **Próximo paso exacto:** tras la prueba personal del usuario (3 pestañas, volver a una y esperar 5 min, comprobar que al cambiar a una pestaña hibernada recarga su URL), commit + tag `v0.4-etapa4` + `git push && git push --tags`. Luego Etapa 5 — Bloqueador en red (`src/blocker.rs`).

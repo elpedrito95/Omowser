@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use tao::{
     dpi::{PhysicalPosition, PhysicalSize},
     event_loop::EventLoopProxy,
@@ -7,6 +9,8 @@ use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 const START_URL: &str = "https://duckduckgo.com";
 const FALLBACK_TITLE: &str = "Nueva pestaña";
+/// Tiempo de inactividad en segundo plano tras el cual se destruye el WebView.
+const HIBERNATION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Acciones nativas que la página pide ejecutar al proceso principal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +45,8 @@ struct Tab {
     url: String,
     title: String,
     webview: Option<WebView>,
+    /// Último instante en que la pestaña estuvo activa (o fue creada).
+    last_used: Instant,
 }
 
 pub struct Browser {
@@ -144,6 +150,7 @@ impl Browser {
             title: String::new(),
             // Lazy loading: el WebView se crea al activar la pestaña.
             webview: None,
+            last_used: Instant::now(),
         };
 
         let index = if self.tabs.is_empty() {
@@ -175,7 +182,16 @@ impl Browser {
 
     /// Deja visible y enfocada solo la pestaña indicada.
     fn activate(&mut self, index: usize) {
+        let now = Instant::now();
+        if self.active != index {
+            if let Some(previous) = self.tabs.get_mut(self.active) {
+                previous.last_used = now;
+            }
+        }
         self.active = index;
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.last_used = now;
+        }
         self.ensure_webview(index);
 
         let bounds = self.bounds();
@@ -192,6 +208,40 @@ impl Browser {
         }
 
         self.update_title();
+    }
+
+    /// Destruye el WebView de las pestañas en segundo plano que superaron
+    /// el tiempo de inactividad, conservando su URL y su título en memoria.
+    pub fn hibernate_expired(&mut self) {
+        let active = self.active;
+        let now = Instant::now();
+
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if index == active || tab.webview.is_none() {
+                continue;
+            }
+            if now.duration_since(tab.last_used) < HIBERNATION_TIMEOUT {
+                continue;
+            }
+
+            if let Some(url) = tab.webview.as_ref().and_then(|webview| webview.url().ok()) {
+                if !url.is_empty() && url != "about:blank" {
+                    tab.url = url;
+                }
+            }
+            // Al soltar el WebView se destruye su controlador WebView2.
+            tab.webview = None;
+        }
+    }
+
+    /// Próximo instante en que una pestaña en segundo plano debe hibernarse.
+    pub fn next_hibernation(&self) -> Option<Instant> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(index, tab)| *index != self.active && tab.webview.is_some())
+            .map(|(_, tab)| tab.last_used + HIBERNATION_TIMEOUT)
+            .min()
     }
 
     /// Crea el WebView de la pestaña si todavía no existe.

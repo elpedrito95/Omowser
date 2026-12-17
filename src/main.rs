@@ -4,7 +4,7 @@ mod tabs;
 mod window;
 
 use tao::{
-    event::{Event, WindowEvent},
+    event::{Event, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
 };
 
@@ -17,13 +17,17 @@ fn main() -> wry::Result<()> {
     browser.show();
 
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-
         match event {
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                browser.hibernate_expired();
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } => *control_flow = ControlFlow::Exit,
+            } => {
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
             Event::WindowEvent {
                 event: WindowEvent::Resized(_),
                 ..
@@ -35,9 +39,16 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(event) => {
                 if !browser.handle(event) {
                     *control_flow = ControlFlow::Exit;
+                    return;
                 }
             }
             _ => {}
         }
+
+        // Despertar en el próximo vencimiento para hibernar pestañas inactivas.
+        *control_flow = match browser.next_hibernation() {
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            None => ControlFlow::Wait,
+        };
     });
 }

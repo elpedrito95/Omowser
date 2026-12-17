@@ -136,6 +136,42 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 | Working Set WebView2 | 394,2 MB | 391,6 MB | -2,6 MB |
 | Private Bytes WebView2 | 220,6 MB | 240,7 MB | +20,1 MB |
 
+## Etapa 4 — Hibernación automática
+
+- **Fecha/hora:** 2026-12-16 21:07:42
+- **Código:** `src/tabs.rs` registra el último uso (`last_used`) de cada pestaña; si una pestaña en segundo plano supera 5 minutos de inactividad se destruye su `WebView` conservando URL y título en memoria y se recrea al reactivarla cargando esa URL; `src/main.rs` usa `ControlFlow::WaitUntil` con el próximo vencimiento (`StartCause::ResumeTimeReached`).
+- **Escenario complementario:** 3 pestañas con DuckDuckGo abiertas con `Ctrl+T`; se vuelve a la pestaña 1 y se espera la hibernación de las pestañas 2 y 3 (detectada a los 300,6 s, `webviews=1`); luego se muestrea durante 15 s.
+
+| Métrica | Valor |
+|---|---:|
+| CPU app (% total, 8 lógicos) | 0,49 % |
+| CPU app (% de un núcleo) | 3,96 % |
+| CPU sistema línea base | 3,67 % |
+| CPU sistema promedio durante muestra | 40,00 % |
+| Working Set promedio (app + WebView2) | 336,6 MB |
+| Working Set máximo | 336,7 MB |
+| Private Bytes promedio | 200,4 MB |
+| Private Bytes máximo | 206,1 MB |
+| Procesos (app + WebView2) | 7 |
+| Working Set solo proceso `omowser` | 20,3 MB |
+| Private Bytes solo proceso `omowser` | 3,4 MB |
+| RAM libre antes de lanzar | 2218,5 MB |
+| RAM libre después de medir | 2004,7 MB |
+
+## Comparación etapa 3 → etapa 4 (escenario de 3 pestañas)
+
+| Métrica | Etapa 3 (3 activas) | Etapa 4 (2 hibernadas) | Diferencia |
+|---|---:|---:|---:|
+| CPU app (% total) | 0,61 % | 0,49 % | -0,12 pp |
+| CPU app (% de un núcleo) | 4,90 % | 3,96 % | -0,94 pp |
+| Working Set promedio | 659,4 MB | 336,6 MB | -322,8 MB |
+| Working Set máximo | 663,5 MB | 336,7 MB | -326,8 MB |
+| Private Bytes promedio | 402,6 MB | 200,4 MB | -202,2 MB |
+| Private Bytes máximo | 429,5 MB | 206,1 MB | -223,4 MB |
+| Procesos | 9 | 7 | -2 |
+| Working Set solo `omowser` | 21,3 MB | 20,3 MB | -1,0 MB |
+| Private Bytes solo `omowser` | 3,5 MB | 3,4 MB | -0,1 MB |
+
 ## Observaciones
 
 - La etapa 2 no incrementó el consumo de forma medible: las diferencias están dentro de la variación normal entre corridas (caché de WebView2, red y carga del sistema).
@@ -146,4 +182,7 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 - **Etapa 3:** cada pestaña adicional con DuckDuckGo cargado agrega ~123 MB de Working Set, ~80 MB de Private Bytes y un proceso renderer de WebView2 (7 procesos con 1 pestaña, 9 con 3).
 - **Etapa 3:** las pestañas en segundo plano se ocultan con `SetIsVisible(false)` y WebView2 les aplica throttling, pero su memoria no se libera; eso queda para la hibernación de la etapa 4.
 - **Etapa 3:** el Private Bytes total subió ~16 MB respecto de la etapa 2, dentro de la variación del perfil/caché de WebView2 entre corridas.
+- **Etapa 4:** al hibernar las 2 pestañas en segundo plano (destruir su WebView2) la app vuelve a 7 procesos (un solo WebView activo) y baja a 336,6 MB de Working Set y 200,4 MB de Private Bytes frente a 659,4 MB y 402,6 MB con las 3 pestañas activas de la etapa 3 (-322,8 MB y -202,2 MB).
+- **Etapa 4:** la hibernación la dispara el temporizador del bucle de eventos (`ControlFlow::WaitUntil`); en la prueba real las pestañas se destruyeron a los ~289 s y ~298 s del cambio (5 min desde el último uso de cada una) y al reactivarlas se recrearon cargando su URL original.
+- **Etapa 4:** el CPU del sistema durante la muestra (40 %) fue anómalamente alto frente a la línea base (3,67 %), atribuible a otras aplicaciones del equipo; el CPU propio de la app fue 0,49 % del total.
 - Próximas etapas: agregar una nueva sección a este archivo con el mismo formato.
