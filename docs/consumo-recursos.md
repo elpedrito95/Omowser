@@ -266,6 +266,26 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 
 - **Tamaño de ejecutables:** `target\release\omowser.exe`: 537.088 bytes (0,51 MB), +17.920 bytes (+3,5 %) respecto de los 519.168 bytes de la v1.0.
 
+## Versión 1.2.0 — Página de inicio local y buscador configurable
+
+- **Fecha/hora:** 2026-12-17 18:34:18
+- **Código:** página de inicio local editable `home.html` (`src/home.rs` + plantilla embebida `assets/home.html`) para cada pestaña nueva, sin peticiones de red al cargar; buscador configurable en `config.txt` (`search_engine=<id>`, allowlist en `src/config.rs`, DuckDuckGo Lite por defecto) compartido entre la página de inicio y el overlay `Ctrl+L`; barra del overlay fijada como buscador principal del inicio, con `:b` directo a marcadores, `Escape`/clic fuera solo quitan el foco y selector `Buscador:` con `Tab` + `↑`/`↓` en ciclo; IPC validado `search-config`/`search-engine` y handler WebView2 para mensajes con `source` `file:`.
+- **Escenario:** build `target\release\omowser.exe`, app abierta en la página de inicio local (`file:///.../target/release/home.html`), sin interacción, con `target\release\bookmarks.txt` de 1 entrada y `blocklist.txt` existente cargados al inicio, usando el perfil portable existente.
+
+| Métrica | Valor |
+|---|---:|
+| CPU app (% total, 8 lógicos) | 0,13 % |
+| CPU app (% de un núcleo) | 1,01 % |
+| Working Set promedio (app + WebView2) | 346,3 MB |
+| Working Set máximo | 350,6 MB |
+| Private Bytes promedio | 156,6 MB |
+| Private Bytes máximo | 157,3 MB |
+| Procesos (app + WebView2) | 7 |
+| Working Set solo proceso `omowser` | 20,1 MB |
+| Private Bytes solo proceso `omowser` | 3,3 MB |
+
+- **Tamaño de ejecutables:** `target\release\omowser.exe`: 557.568 bytes (0,54 MB), +20.480 bytes (+3,8 %) respecto de los 537.088 bytes de la v1.1.0 por la página de inicio local, la configuración de buscadores y el manejo IPC de `file:`.
+
 ## Observaciones
 
 - La etapa 2 no incrementó el consumo de forma medible: las diferencias están dentro de la variación normal entre corridas (caché de WebView2, red y carga del sistema).
@@ -290,4 +310,7 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 - **Versión 1.1.0:** el consumo se mantiene dentro de la variación entre corridas (418,5 MB Working Set / 241,9 MB Private Bytes / 7 procesos / 0,32 % CPU total) y el proceso propio `omowser` sigue en ~20 MB / 3,4 MB; no hay procesos adicionales ni overhead medible por el menú de marcadores, la confirmación de borrado ni las nuevas acciones IPC.
 - **Versión 1.1.0:** el ejecutable release queda en 537.088 bytes (0,51 MB), +17.920 bytes (+3,5 %) respecto de la v1.0 por la lógica de fijado/eliminación, el menú del overlay y el parser IPC.
 - **Versión 1.1.0:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (21/21) y `cargo build --release` en verde. Verificación manual realizada por el usuario; versión cerrada con el tag `v1.1.0`.
+- **Versión 1.2.0:** el consumo baja respecto de la v1.1.0 (346,3 MB Working Set y 156,6 MB Private Bytes frente a 418,5 MB / 241,9 MB) porque el inicio local no descarga DuckDuckGo ni recursos de red; el proceso propio `omowser` sigue en ~20 MB / 3,3 MB y se mantienen 7 procesos.
+- **Versión 1.2.0:** el ejecutable release queda en 557.568 bytes (0,54 MB), +20.480 bytes (+3,8 %) respecto de la v1.1.0.
+- **Versión 1.2.0:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (37/37) y `cargo build --release` en verde. Verificación manual realizada por el usuario; versión cerrada con el tag `v1.2.0`.
 - **Fin de la hoja de ruta:** todas las etapas están implementadas; las próximas secciones, si las hay, se agregan a este archivo con el mismo formato.

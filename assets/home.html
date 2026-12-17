@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action https:">
+<title>Nueva pestaña</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f8;
+  --fg: #202124;
+  --muted: #5f6368;
+  --border: #d0d4da;
+  --card: #ffffff;
+  --accent: #1a73e8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1f22;
+    --fg: #f1f3f4;
+    --muted: #9aa0a6;
+    --border: #3c4043;
+    --card: #2a2b2e;
+    --accent: #8ab4f8;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+form { display: flex; width: min(560px, 100%); }
+input[type="search"] {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 16px;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.4;
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  outline: none;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+}
+input[type="search"]:focus {
+  border-color: var(--accent);
+  box-shadow: 0 2px 14px rgba(26, 115, 232, 0.25);
+}
+.engine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.engine[hidden], select[hidden] { display: none; }
+body.omowser-ipc #search-form { display: none; }
+body.omowser-ipc .engine {
+  position: fixed;
+  top: calc(50% + 34px);
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+}
+select {
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  outline: none;
+}
+select:focus { border-color: var(--accent); }
+</style>
+</head>
+<body>
+<form id="search-form" method="get" action="https://lite.duckduckgo.com/lite/" role="search">
+  <input id="query" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="Buscar en DuckDuckGo Lite" autofocus aria-label="Buscar">
+</form>
+<label class="engine" id="engine-label" hidden>Buscador:
+  <select id="engine" hidden aria-label="Buscador por defecto"></select>
+</label>
+<script>
+(function () {
+  var fallbackTemplate = "https://lite.duckduckgo.com/lite/?q=";
+  var currentEngineId = "duckduckgo-lite";
+  var activeTemplate = fallbackTemplate;
+  var inFlight = false;
+  var queuedEngineId = null;
+  var form = document.getElementById("search-form");
+  var query = document.getElementById("query");
+  var select = document.getElementById("engine");
+  var label = document.getElementById("engine-label");
+  var ipc = window.ipc && typeof window.ipc.postMessage === "function";
+
+  function send(message) {
+    try {
+      window.ipc.postMessage(message);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function applyEngine(engineId, template, labelText) {
+    if (typeof engineId === "string" && engineId) {
+      currentEngineId = engineId;
+    }
+    if (typeof template === "string" && template) {
+      activeTemplate = template;
+    }
+    if (typeof labelText === "string" && labelText) {
+      query.placeholder = "Buscar en " + labelText;
+    }
+  }
+
+  function flushEngineChange() {
+    if (inFlight || !queuedEngineId) return;
+    if (queuedEngineId === currentEngineId) {
+      queuedEngineId = null;
+      select.value = currentEngineId;
+      return;
+    }
+    var requested = queuedEngineId;
+    queuedEngineId = null;
+    inFlight = true;
+    if (!send("search-engine\n" + requested)) {
+      inFlight = false;
+      queuedEngineId = null;
+      select.value = currentEngineId;
+    }
+  }
+
+  function requestEngine(engineId) {
+    if (typeof engineId !== "string" || !engineId) return;
+    queuedEngineId = engineId;
+    if (!inFlight) flushEngineChange();
+  }
+
+  window.__omowserHomeSearchConfig = function (config) {
+    if (!config || !Array.isArray(config.engines)) return;
+    select.textContent = "";
+    config.engines.forEach(function (engine) {
+      if (!engine || typeof engine.id !== "string" || typeof engine.label !== "string") return;
+      var option = document.createElement("option");
+      option.value = engine.id;
+      option.textContent = engine.label;
+      select.appendChild(option);
+    });
+    inFlight = false;
+    queuedEngineId = null;
+    applyEngine(config.engineId, config.template, config.label);
+    select.value = currentEngineId;
+    select.disabled = false;
+    select.hidden = false;
+    if (label) label.hidden = false;
+  };
+
+  window.__omowserHomeSearchResult = function (result) {
+    inFlight = false;
+    if (result && result.ok) {
+      applyEngine(result.engineId, result.template, result.label);
+      if (queuedEngineId && queuedEngineId !== currentEngineId) {
+        select.value = queuedEngineId;
+        flushEngineChange();
+        return;
+      }
+      queuedEngineId = null;
+      select.value = currentEngineId;
+    } else {
+      queuedEngineId = null;
+      select.value = currentEngineId;
+    }
+  };
+
+  if (ipc) {
+    document.body.classList.add("omowser-ipc");
+    form.addEventListener("submit", function (event) {
+      var value = query.value.trim();
+      if (!value) {
+        event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      window.location.href = activeTemplate + encodeURIComponent(value);
+    });
+
+    select.addEventListener("change", function () {
+      requestEngine(select.value);
+    });
+
+    select.addEventListener("keydown", function (event) {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      event.stopPropagation();
+      var count = select.options.length;
+      if (count === 0) return;
+      var index = select.selectedIndex;
+      if (index < 0) index = 0;
+      else index = (index + (event.key === "ArrowDown" ? 1 : -1) + count) % count;
+      select.selectedIndex = index;
+      requestEngine(select.value);
+    });
+
+    send("search-config");
+  }
+})();
+</script>
+</body>
+</html>

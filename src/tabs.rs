@@ -1,8 +1,7 @@
 use std::{
-    fs,
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    time::{Instant, SystemTime},
 };
 
 use tao::{
@@ -11,19 +10,18 @@ use tao::{
     window::Window,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
-use windows::core::{BOOL, Interface};
+use webview2_com::{WebMessageReceivedEventHandler, take_pwstr};
+use windows::core::{BOOL, Interface, PWSTR};
 use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 use crate::{
     blocker::Blocker,
+    config::{Config, SearchEngine},
+    home,
     storage::{BookmarkEditOutcome, BookmarkOutcome, Storage, json_string},
 };
 
-const START_URL: &str = "https://duckduckgo.com";
 const FALLBACK_TITLE: &str = "Nueva pestaña";
-/// Tiempo de inactividad en segundo plano por defecto (config.txt lo puede cambiar).
-const DEFAULT_HIBERNATION_SECS: u64 = 5 * 60;
-const MAX_HIBERNATION_SECS: u64 = 365 * 24 * 60 * 60;
 
 /// Acciones nativas que la página pide ejecutar al proceso principal.
 /// El sufijo `Tab` es intencional: son acciones de pestañas.
@@ -61,11 +59,22 @@ enum IpcMessage {
     Bookmark { url: String, title: String },
     Bookmarks,
     BookmarkAction { url: String, action: BookmarkAction },
+    SearchConfig,
+    SetSearchEngine(String),
 }
 
 fn parse_ipc_message(raw: &str) -> Option<IpcMessage> {
     if raw == "bookmarks" {
         return Some(IpcMessage::Bookmarks);
+    }
+    if raw == "search-config" {
+        return Some(IpcMessage::SearchConfig);
+    }
+    if let Some(engine) = raw.strip_prefix("search-engine\n") {
+        if engine.is_empty() || engine.contains('\n') || engine.contains('\r') {
+            return None;
+        }
+        return Some(IpcMessage::SetSearchEngine(engine.to_string()));
     }
     if let Some(rest) = raw.strip_prefix("bookmark\n") {
         let (url, title) = rest.split_once('\n').unwrap_or((rest, ""));
@@ -129,6 +138,15 @@ pub enum Event {
         id: usize,
         source: String,
     },
+    SearchConfig {
+        id: usize,
+        source: String,
+    },
+    SetSearchEngine {
+        id: usize,
+        source: String,
+        engine: String,
+    },
 }
 
 struct Tab {
@@ -151,7 +169,7 @@ pub struct Browser {
     tabs: Vec<Tab>,
     active: usize,
     next_id: usize,
-    hibernation_timeout: Duration,
+    config: Config,
 }
 
 impl Browser {
@@ -166,7 +184,7 @@ impl Browser {
             tabs: Vec::new(),
             active: 0,
             next_id: 0,
-            hibernation_timeout: load_hibernation_timeout(),
+            config: Config::load(),
         };
         browser.open_tab();
         browser
@@ -335,6 +353,121 @@ impl Browser {
                 }
                 true
             }
+            Event::SearchConfig { id, source } => {
+                if !self.active_document_matches(id, &source) {
+                    return true;
+                }
+                let config = self.search_config_json();
+                let script = format!(
+                    "window.__omowserSearchConfig && window.__omowserSearchConfig({config});"
+                );
+                let Some(webview) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|tab| tab.webview.as_ref())
+                else {
+                    return true;
+                };
+                if let Err(err) = webview.evaluate_script(&script) {
+                    eprintln!("No se pudo enviar la configuración del buscador: {err}");
+                }
+                true
+            }
+            Event::SetSearchEngine { id, source, engine } => {
+                // Solo la página de inicio local, en primer plano, puede cambiar
+                // el buscador; ni páginas remotas ni iframes.
+                if !self.active_document_matches(id, &source) || !home::is_home_url(&source) {
+                    return true;
+                }
+                let Some(engine) = SearchEngine::from_id(&engine) else {
+                    self.send_search_result(
+                        id,
+                        &format!(
+                            "{{\"ok\":false,\"message\":{}}}",
+                            json_string("Buscador no válido")
+                        ),
+                    );
+                    return true;
+                };
+                if let Err(err) = self.config.set_search_engine(engine) {
+                    eprintln!("No se pudo cambiar el buscador: {err}");
+                    self.send_search_result(
+                        id,
+                        &format!(
+                            "{{\"ok\":false,\"message\":{}}}",
+                            json_string("No se pudo cambiar el buscador")
+                        ),
+                    );
+                    return true;
+                }
+                self.apply_search_engine_to_webviews();
+                let message = format!("Buscador cambiado a {}", engine.label());
+                let result = format!(
+                    "{{\"ok\":true,\"engineId\":{},\"label\":{},\"template\":{},\"message\":{}}}",
+                    json_string(engine.id()),
+                    json_string(engine.label()),
+                    json_string(engine.template()),
+                    json_string(&message)
+                );
+                self.send_search_result(id, &result);
+                true
+            }
+        }
+    }
+
+    fn search_config_json(&self) -> String {
+        let engine = self.config.search_engine;
+        let mut out = String::from("{\"engineId\":");
+        out.push_str(&json_string(engine.id()));
+        out.push_str(",\"label\":");
+        out.push_str(&json_string(engine.label()));
+        out.push_str(",\"template\":");
+        out.push_str(&json_string(engine.template()));
+        out.push_str(",\"engines\":[");
+        for (index, candidate) in SearchEngine::ALL.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"id\":");
+            out.push_str(&json_string(candidate.id()));
+            out.push_str(",\"label\":");
+            out.push_str(&json_string(candidate.label()));
+            out.push('}');
+        }
+        out.push_str("]}");
+        out
+    }
+
+    /// Actualiza el buscador del overlay en todas las pestañas con WebView vivo.
+    fn apply_search_engine_to_webviews(&self) {
+        let engine = self.config.search_engine;
+        let script = format!(
+            "window.__omowserSetSearchUrl && window.__omowserSetSearchUrl({}, {});",
+            json_string(engine.template()),
+            json_string(engine.label())
+        );
+        for tab in &self.tabs {
+            if let Some(webview) = &tab.webview
+                && let Err(err) = webview.evaluate_script(&script)
+            {
+                eprintln!("No se pudo actualizar el buscador en una pestaña: {err}");
+            }
+        }
+    }
+
+    fn send_search_result(&self, id: usize, result_json: &str) {
+        let Some(webview) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .and_then(|tab| tab.webview.as_ref())
+        else {
+            return;
+        };
+        let script =
+            format!("window.__omowserSearchResult && window.__omowserSearchResult({result_json});");
+        if let Err(err) = webview.evaluate_script(&script) {
+            eprintln!("No se pudo responder el cambio de buscador: {err}");
         }
     }
 
@@ -442,7 +575,7 @@ impl Browser {
 
         let tab = Tab {
             id,
-            url: START_URL.to_string(),
+            url: home::url(),
             title: String::new(),
             // Lazy loading: el WebView se crea al activar la pestaña.
             webview: None,
@@ -512,7 +645,7 @@ impl Browser {
     pub fn hibernate_expired(&mut self) {
         let active = self.active;
         let now = Instant::now();
-        let timeout = self.hibernation_timeout;
+        let timeout = self.config.hibernation_timeout;
 
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if index == active || tab.webview.is_none() {
@@ -546,7 +679,7 @@ impl Browser {
             .iter()
             .enumerate()
             .filter(|(index, tab)| *index != self.active && tab.webview.is_some())
-            .map(|(_, tab)| tab.last_used + self.hibernation_timeout)
+            .map(|(_, tab)| tab.last_used + self.config.hibernation_timeout)
             .min()
     }
 
@@ -560,14 +693,18 @@ impl Browser {
         let url = self.tabs[index].url.clone();
         let bounds = self.bounds();
 
+        let spec = WebViewSpec {
+            id,
+            url: &url,
+            engine: self.config.search_engine,
+            bounds,
+        };
         match build_webview(
             &self.window,
             &mut self.context,
             Arc::clone(&self.blocker),
             &self.proxy,
-            id,
-            &url,
-            bounds,
+            spec,
         ) {
             Ok(webview) => self.tabs[index].webview = Some(webview),
             Err(err) => eprintln!("No se pudo crear el WebView2: {err}"),
@@ -599,7 +736,8 @@ impl Browser {
 }
 
 /// Compara la URL del remitente IPC con la URL del documento principal.
-/// Rechaza cadenas vacías y `about:blank`.
+/// Rechaza cadenas vacías y `about:blank`; tolera variaciones de mayúsculas,
+/// unidad y percent-encoding en URLs `file:`.
 fn same_document(source: &str, current: &str) -> bool {
     let source = source.trim();
     let current = current.trim();
@@ -609,7 +747,16 @@ fn same_document(source: &str, current: &str) -> bool {
     if source.eq_ignore_ascii_case("about:blank") || current.eq_ignore_ascii_case("about:blank") {
         return false;
     }
-    source == current
+    if source == current {
+        return true;
+    }
+    match (
+        home::normalize_file_url(source),
+        home::normalize_file_url(current),
+    ) {
+        (Some(source), Some(current)) => source == current,
+        _ => false,
+    }
 }
 
 /// `true` si el documento del WebView está reproduciendo audio.
@@ -623,44 +770,99 @@ fn webview_is_playing_audio(webview: &WebView) -> bool {
     unsafe { core8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool() }
 }
 
-fn config_path() -> PathBuf {
-    let portable = crate::storage::exe_dir().join("config.txt");
-    if portable.is_file() {
-        return portable;
-    }
-    let fallback = crate::storage::data_dir().join("config.txt");
-    if fallback.is_file() {
-        fallback
-    } else {
-        portable
+fn initialization_script(engine: SearchEngine) -> String {
+    build_initialization_script(engine.template(), engine.label())
+}
+
+fn build_initialization_script(template: &str, label: &str) -> String {
+    format!(
+        "{SCRIPT}\nwindow.__omowserSetSearchUrl({}, {});",
+        json_string(template),
+        json_string(label)
+    )
+}
+
+struct WebViewSpec<'a> {
+    id: usize,
+    url: &'a str,
+    engine: SearchEngine,
+    bounds: Rect,
+}
+
+fn dispatch_ipc_message(raw: &str, source: String, id: usize, proxy: &EventLoopProxy<Event>) {
+    match parse_ipc_message(raw) {
+        Some(IpcMessage::Bookmarks) => {
+            let _ = proxy.send_event(Event::Bookmarks { id, source });
+        }
+        Some(IpcMessage::Bookmark { url, title }) => {
+            let _ = proxy.send_event(Event::Bookmark {
+                id,
+                source,
+                url,
+                title,
+            });
+        }
+        Some(IpcMessage::BookmarkAction { url, action }) => {
+            let _ = proxy.send_event(Event::BookmarkAction {
+                id,
+                source,
+                url,
+                action,
+            });
+        }
+        Some(IpcMessage::SearchConfig) => {
+            let _ = proxy.send_event(Event::SearchConfig { id, source });
+        }
+        Some(IpcMessage::SetSearchEngine(engine)) => {
+            let _ = proxy.send_event(Event::SetSearchEngine { id, source, engine });
+        }
+        Some(IpcMessage::Shortcut(shortcut)) => {
+            let _ = proxy.send_event(Event::Shortcut {
+                id,
+                source,
+                shortcut,
+            });
+        }
+        None => {}
     }
 }
 
-fn load_hibernation_timeout() -> Duration {
-    let contents = fs::read_to_string(config_path()).unwrap_or_default();
-    parse_hibernation_timeout(&contents)
-        .unwrap_or_else(|| Duration::from_secs(DEFAULT_HIBERNATION_SECS))
-}
-
-fn parse_hibernation_timeout(contents: &str) -> Option<Duration> {
-    let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
-    for line in contents.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if key.trim().eq_ignore_ascii_case("hibernation_secs") {
-            let secs = value.trim().parse::<u64>().ok()?;
-            if secs == 0 || secs > MAX_HIBERNATION_SECS {
-                return None;
-            }
-            return Some(Duration::from_secs(secs));
-        }
+/// Wry descarta los mensajes IPC cuyo `source` es una URL `file:` porque
+/// `http::Uri` no acepta ese formato. Este handler paralelo atiende solo esos
+/// mensajes (la página de inicio local); el resto sigue por el handler de wry.
+fn attach_file_ipc_handler(
+    webview: &WebView,
+    id: usize,
+    proxy: EventLoopProxy<Event>,
+) -> wry::Result<()> {
+    let core = webview.webview();
+    unsafe {
+        let mut token = 0i64;
+        core.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut raw_source = PWSTR::null();
+                args.Source(&mut raw_source)?;
+                let source = take_pwstr(raw_source);
+                let is_file = source
+                    .get(..5)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"));
+                if !is_file {
+                    return Ok(());
+                }
+                let mut raw_message = PWSTR::null();
+                args.TryGetWebMessageAsString(&mut raw_message)?;
+                let message = take_pwstr(raw_message);
+                dispatch_ipc_message(&message, source, id, &proxy);
+                Ok(())
+            })),
+            &mut token,
+        )
+        .map_err(|err| wry::Error::WebView2Error(webview2_com::Error::WindowsError(err)))?;
     }
-    None
+    Ok(())
 }
 
 fn build_webview(
@@ -668,12 +870,17 @@ fn build_webview(
     context: &mut WebContext,
     blocker: Arc<Blocker>,
     proxy: &EventLoopProxy<Event>,
-    id: usize,
-    url: &str,
-    bounds: Rect,
+    spec: WebViewSpec<'_>,
 ) -> wry::Result<WebView> {
+    let WebViewSpec {
+        id,
+        url,
+        engine,
+        bounds,
+    } = spec;
     let title_proxy = proxy.clone();
     let ipc_proxy = proxy.clone();
+    let script = initialization_script(engine);
 
     // Sin `.with_url(...)`: primero se instala el bloqueador y recién después
     // se navega, para que la petición inicial también pase por el filtro.
@@ -684,44 +891,16 @@ fn build_webview(
         .with_default_context_menus(false)
         .with_browser_accelerator_keys(false)
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-        .with_initialization_script(SCRIPT)
+        .with_initialization_script(script)
         .with_ipc_handler(move |request: wry::http::Request<String>| {
-            let source = request.uri().to_string();
-            match parse_ipc_message(request.body()) {
-                Some(IpcMessage::Bookmarks) => {
-                    let _ = ipc_proxy.send_event(Event::Bookmarks { id, source });
-                }
-                Some(IpcMessage::Bookmark { url, title }) => {
-                    let _ = ipc_proxy.send_event(Event::Bookmark {
-                        id,
-                        source,
-                        url,
-                        title,
-                    });
-                }
-                Some(IpcMessage::BookmarkAction { url, action }) => {
-                    let _ = ipc_proxy.send_event(Event::BookmarkAction {
-                        id,
-                        source,
-                        url,
-                        action,
-                    });
-                }
-                Some(IpcMessage::Shortcut(shortcut)) => {
-                    let _ = ipc_proxy.send_event(Event::Shortcut {
-                        id,
-                        source,
-                        shortcut,
-                    });
-                }
-                None => {}
-            }
+            dispatch_ipc_message(request.body(), request.uri().to_string(), id, &ipc_proxy);
         })
         .with_document_title_changed_handler(move |title| {
             let _ = title_proxy.send_event(Event::Title { id, title });
         })
         .build_as_child(window)?;
 
+    attach_file_ipc_handler(&webview, id, proxy.clone())?;
     crate::blocker::attach(&webview, blocker)?;
     webview.load_url(url)?;
     Ok(webview)
@@ -773,6 +952,17 @@ const SCRIPT: &str = r##"
     return false;
   }
 
+  let searchUrl = "https://lite.duckduckgo.com/lite/?q=";
+  let searchLabel = "DuckDuckGo Lite";
+
+  window.__omowserSetSearchUrl = function (template, label) {
+    if (typeof template === "string" && template) searchUrl = template;
+    if (typeof label === "string" && label) searchLabel = label;
+    if (window.top === window && input) {
+      input.placeholder = "Buscar en " + searchLabel + " o escribir una URL";
+    }
+  };
+
   if (window.top !== window) {
     // En iframes, reenviar los atajos al frame principal.
     window.addEventListener("keydown", function (event) {
@@ -790,7 +980,8 @@ const SCRIPT: &str = r##"
   if (window.__omowserOverlayInstalled) return;
   window.__omowserOverlayInstalled = true;
 
-  const SEARCH_URL = "https://duckduckgo.com/?q=";
+  // En la página de inicio local la barra del overlay es la barra principal.
+  const isHomePage = location.protocol === "file:";
 
   // CSS vía constructable stylesheet para funcionar con CSP estricta
   // (`style-src` sin `unsafe-inline`); fallback a <style> si no existe.
@@ -817,6 +1008,9 @@ const SCRIPT: &str = r##"
     "  width:min(680px, calc(100vw - 24px));",
     "  z-index:2147483647;",
     "  display:none;",
+    "}",
+    ":host(.home) {",
+    "  top:calc(50% - 20px);",
     "}",
     ".box {",
     "  display:flex;",
@@ -987,6 +1181,29 @@ const SCRIPT: &str = r##"
     } catch (e) {}
   };
 
+  window.__omowserSearchConfig = function (config) {
+    try {
+      if (typeof window.__omowserHomeSearchConfig === "function") {
+        window.__omowserHomeSearchConfig(config);
+      }
+    } catch (e) {}
+  };
+
+  window.__omowserSearchResult = function (result) {
+    try {
+      if (result && result.ok) {
+        window.__omowserSetSearchUrl(result.template, result.label);
+      }
+      if (typeof window.__omowserHomeSearchResult === "function") {
+        window.__omowserHomeSearchResult(result);
+      }
+      if (result && typeof result.message === "string" && result.message &&
+          typeof window.__omowserToast === "function") {
+        window.__omowserToast(result.message);
+      }
+    } catch (e) {}
+  };
+
   function ensureUi() {
     if (host) return true;
 
@@ -995,6 +1212,7 @@ const SCRIPT: &str = r##"
 
     host = document.createElement("div");
     host.id = "__omowser_url_overlay__";
+    if (isHomePage) host.classList.add("home");
     host.style.display = "none";
     root.appendChild(host);
 
@@ -1010,7 +1228,7 @@ const SCRIPT: &str = r##"
 
     input = document.createElement("input");
     input.type = "text";
-    input.placeholder = "Buscar en DuckDuckGo o escribir una URL";
+    input.placeholder = "Buscar en " + searchLabel + " o escribir una URL";
     input.spellcheck = false;
     input.autocomplete = "off";
     input.setAttribute("aria-label", "URL o búsqueda");
@@ -1393,6 +1611,13 @@ const SCRIPT: &str = r##"
 
   function hide() {
     if (!open) return;
+    if (isHomePage) {
+      // La barra del inicio está fijada: nunca se oculta, solo se cierra
+      // cualquier lista y se suelta el foco.
+      clearList();
+      if (input) input.blur();
+      return;
+    }
     open = false;
     pendingShow = false;
     clearList();
@@ -1431,7 +1656,7 @@ const SCRIPT: &str = r##"
       return;
     }
 
-    const target = toUrl(value) || SEARCH_URL + encodeURIComponent(value);
+    const target = toUrl(value) || searchUrl + encodeURIComponent(value);
 
     hide();
     window.location.href = target;
@@ -1459,26 +1684,27 @@ const SCRIPT: &str = r##"
     }
 
     if (action === "back") {
-      hide();
+      if (!isHomePage) hide();
       history.back();
       return;
     }
 
     if (action === "forward") {
-      hide();
+      if (!isHomePage) hide();
       history.forward();
       return;
     }
 
     if (action === "reload") {
-      hide();
+      if (!isHomePage) hide();
       location.reload();
       return;
     }
 
     if (action === "new-tab" || action === "close-tab" ||
         action === "next-tab" || action === "prev-tab") {
-      hide();
+      // En el inicio la barra queda fijada también al cambiar de pestaña.
+      if (!isHomePage) hide();
       sendNative(action);
     }
   }
@@ -1526,7 +1752,11 @@ const SCRIPT: &str = r##"
             openBookmark(selectedBookmark);
           }
         } else if (event.key === "Escape") {
-          hide();
+          clearList();
+          input.value = pageUrl();
+          input.readOnly = false;
+          input.focus();
+          input.select();
         }
         return;
       }
@@ -1555,10 +1785,13 @@ const SCRIPT: &str = r##"
   });
 
   // Si la página se queda con el foco mientras el overlay está abierto,
-  // devolverlo al campo de URL.
+  // devolverlo al campo de URL. En el inicio la barra está fijada y puede
+  // perder el foco (Escape, clic fuera o el selector de buscador).
   document.addEventListener("focusin", function (event) {
     if (!open || host === null) return;
-    if (event.composedPath().indexOf(host) !== -1) return;
+    const path = event.composedPath();
+    if (path.indexOf(host) !== -1) return;
+    if (isHomePage) return;
     input.focus();
   }, true);
 
@@ -1572,9 +1805,31 @@ const SCRIPT: &str = r##"
 
   window.addEventListener("pointerdown", function (event) {
     if (open && host && !event.composedPath().includes(host)) {
+      if (isHomePage) {
+        if (bookmarkListOpen) {
+          clearList();
+          input.value = pageUrl();
+        }
+        if (input) input.blur();
+        return;
+      }
       hide();
     }
   }, true);
+
+  // En la página de inicio la barra del overlay se abre sola y enfocada.
+  function openHomeOverlay() {
+    if (!isHomePage || open) return;
+    show();
+  }
+
+  if (isHomePage) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", openHomeOverlay, { once: true });
+    } else {
+      openHomeOverlay();
+    }
+  }
 })();
 "##;
 
@@ -1652,18 +1907,50 @@ mod tests {
     }
 
     #[test]
-    fn parsea_timeout_de_hibernacion() {
+    fn same_document_acepta_url_file_equivalente() {
+        let home = "file:///C:/Users/Jos%C3%A9/Proyectos%20Activos/home.html";
+        assert!(same_document(home, home));
+        assert!(same_document(
+            "FILE:///c:/Users/José/Proyectos Activos/home.html",
+            home
+        ));
+        assert!(!same_document(
+            "file:///C:/Users/Jos%C3%A9/Proyectos%20Activos/otro.html",
+            home
+        ));
+        assert!(!same_document("file:///C:/Users/Jos%C3%A9/home.html", home));
+    }
+
+    #[test]
+    fn parsea_mensajes_de_buscador() {
         assert_eq!(
-            parse_hibernation_timeout("hibernation_secs=42\n"),
-            Some(Duration::from_secs(42))
+            parse_ipc_message("search-config"),
+            Some(IpcMessage::SearchConfig)
         );
         assert_eq!(
-            parse_hibernation_timeout("# config\n  HIBERNATION_SECS = 10 \n"),
-            Some(Duration::from_secs(10))
+            parse_ipc_message("search-engine\nbrave"),
+            Some(IpcMessage::SetSearchEngine("brave".to_string()))
         );
-        assert_eq!(parse_hibernation_timeout("hibernation_secs=0\n"), None);
-        assert_eq!(parse_hibernation_timeout("hibernation_secs=abc\n"), None);
-        assert_eq!(parse_hibernation_timeout("otra=1\n"), None);
-        assert_eq!(parse_hibernation_timeout(""), None);
+        for invalid in [
+            "search-config ",
+            "search-config\n",
+            "search-engine\n",
+            "search-engine\nbrave\nextra",
+            "search-engine\nbrave\r",
+            "search-engine\n",
+        ] {
+            assert_eq!(parse_ipc_message(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn script_inicial_escapa_plantilla_y_etiqueta() {
+        let script = build_initialization_script(
+            "https://search.test/?q=\"x\"\\y\n",
+            "Buscador \"raro\" \\",
+        );
+        assert!(script.ends_with(
+            "window.__omowserSetSearchUrl(\"https://search.test/?q=\\\"x\\\"\\\\y\\n\", \"Buscador \\\"raro\\\" \\\\\");"
+        ));
     }
 }

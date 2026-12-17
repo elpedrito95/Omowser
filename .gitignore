@@ -16,7 +16,10 @@
 *.log
 bookmarks.txt*
 blocklist.txt
-config.txt
+config.txt*
+/home.html
+home.html.bak
+home.html.tmp
 WebView2/
 *.WebView2/
 

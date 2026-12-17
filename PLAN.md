@@ -214,3 +214,102 @@
 - [ ] El orden y las marcas persisten tras reiniciar; `Ctrl+D` actualiza el título sin alterarlos.
 - [ ] Un `bookmarks.txt` existente de v1.0 se carga sin perder marcadores.
 - [ ] Atajos existentes, clic en marcadores, ventanas con CSP estricta y rendimiento general sin regresiones.
+
+## Versión 1.2.0 — Página de inicio local y buscador configurable
+
+- **Origen:** pedido del usuario al cierre de v1.1.0: no le gusta la página de inicio de DuckDuckGo; quiere una página de inicio propia para Omowser y que el buscador más liviano (DuckDuckGo Lite) sea el predeterminado del overlay `Ctrl+L`, con opción en la página de inicio para cambiar el buscador por defecto.
+- **Estado:** implementada, probada manualmente por el usuario y cerrada con el tag `v1.2.0`. Incluye además la unificación de la barra de búsqueda del inicio con el overlay `Ctrl+L` (barra fijada, `:b` directo a marcadores, `Escape`/clic que solo quitan el foco y selector `Buscador:` con `Tab` + `↑`/`↓` en ciclo) y el handler WebView2 para IPC con `source` `file:`; ver `STATUS.md` y `README.md`.
+- **Reglas:** respetar `AGENTS.md` (una versión por vez, sin dependencias nuevas ni frameworks web, sin commit/tag/push hasta que el usuario pruebe personalmente cada funcionalidad). La página de inicio es HTML/CSS/JS estático mínimo escrito a mano, no un framework. Mantener CSP, IPC validado y escritura atómica.
+- **Punto de partida:** v1.1.0 (`d499b5d`, tag `v1.1.0`); árbol limpio, 21/21 tests. Referencias actuales: `START_URL`, `SEARCH_URL` y el placeholder del overlay en `src/tabs.rs`; `config_path`, `load_hibernation_timeout` y `parse_hibernation_timeout` al final de `src/tabs.rs`; `storage::write_atomic` privado en `src/storage.rs`.
+
+### Decisiones acordadas
+- **Opción 1 — página local editable con respaldo embebido.** En ejecución es igual de ligera que una página embebida pura: carga un `file://` diminuto sin red, sin fuentes ni imágenes externas y sin JS salvo el mínimo del selector. Aporta personalización sin recompilar a cambio de ~5 KB en el binario y una escritura única del archivo por defecto.
+- **Resolución de `home.html`:** si existe `home.html` junto al ejecutable (modo portable) se usa esa; si no, `data_dir()/home.html`; si no existe ninguna, se escribe la plantilla embebida en `data_dir()/home.html` y se carga esa (así el usuario siempre tiene un archivo editable; `data_dir()` ya prefiere la carpeta del ejecutable si es escribible).
+- **Contenido de la página:** solo buscador centrado y selector de buscador; sin marcadores ni otros accesos.
+- **Buscador por defecto compartido:** DuckDuckGo Lite (el más liviano: HTML casi puro, sin JS) para la página de inicio y para el overlay `Ctrl+L`. El selector del inicio cambia el buscador por defecto para ambos, en todas las pestañas abiertas, y lo persiste en `config.txt` con `search_engine=<id>`.
+- **Buscadores admitidos (allowlist en Rust; id → nombre → plantilla de búsqueda):**
+
+| id | Nombre | Plantilla (`+ consulta` codificada) |
+|---|---|---|
+| `duckduckgo-lite` | DuckDuckGo Lite | `https://lite.duckduckgo.com/lite/?q=` |
+| `brave` | Brave Search | `https://search.brave.com/search?q=` |
+| `google` | Google | `https://www.google.com/search?q=` |
+| `startpage` | Startpage | `https://www.startpage.com/sp/search?query=` |
+| `mojeek` | Mojeek | `https://www.mojeek.com/search?q=` |
+
+- **Valor por defecto:** `duckduckgo-lite`. Si `config.txt` no existe, no tiene la clave, el valor es desconocido o no se puede leer, se usa el valor por defecto; no se reescribe el archivo hasta que el usuario cambie el buscador.
+
+### Página de inicio y plantilla (`assets/home.html`, `src/home.rs`)
+- [ ] Crear `assets/home.html` (plantilla embebida con `include_str!`): `<!doctype html>`, `lang="es"`, `<title>Nueva pestaña</title>`, `meta charset utf-8` y `viewport`, CSS embebido con variables y `@media (prefers-color-scheme: dark)` (fondo neutro, tipografía `system-ui`/`Segoe UI`), buscador centrado (`<form>` + `<input>` con `autofocus`) y debajo `Buscador: <select id="engine" hidden>`.
+- [ ] CSP en `<meta http-equiv="Content-Security-Policy">`: `default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action https:`. Sin peticiones de red al cargar: sin imágenes, fuentes, CSS ni scripts externos.
+- [ ] Fallback sin IPC/JS (p. ej. abrir `home.html` en otro navegador): formulario GET `action="https://lite.duckduckgo.com/lite/"` con `<input name="q">`; el selector permanece oculto.
+- [ ] Con `window.ipc` disponible (Omowser): al cargar, definir `window.__omowserHomeSearchConfig` y `window.__omowserHomeSearchResult` y enviar `window.ipc.postMessage("search-config")`. Al recibir la configuración (`{ engineId, label, template, engines: [{ id, label }, ...] }`), rellenar el `<select>` con `engines`, fijar el valor actual, mostrar el selector y actualizar la plantilla activa. Al enviar el formulario, construir `template + encodeURIComponent(consulta.trim())` y navegar con `location.href`; ignorar consultas vacías.
+- [ ] Cambio de buscador: al cambiar el `<select>`, deshabilitarlo mientras se espera respuesta y enviar `window.ipc.postMessage("search-engine\n" + id)`. Con `{ ok, engineId, label, template, message }`: si `ok`, actualizar plantilla/valor actual; si falla, restaurar el `<select>` al `engineId` anterior. El aviso/toast lo muestra el script inyectado a partir de `message`. No permitir dos cambios simultáneos.
+- [ ] Crear `src/home.rs`:
+  - `pub fn html() -> &'static str` (plantilla embebida).
+  - Resolución del archivo y escritura de la plantilla por defecto si falta; errores de E/S a `eprintln!`.
+  - `pub fn url() -> String`: devuelve la URL `file:///...` de `home.html` con separadores `/` y percent-encoding de todo byte fuera de `A-Za-z0-9-._~/` y `:` (espacios, `%`, `#`, `?`, tildes/UTF-8, etc.); rutas absolutas con letra de unidad (`C:\...` → `file:///C:/...`). Contemplar rutas UNC si es simple.
+  - `pub fn is_home_url(url: &str) -> bool` para validar el documento que pide o cambia la configuración (comparar con la URL de `home.html` resuelta; tolerar mayúsculas/minúsculas de esquema y letra de unidad y normalizar percent-encoding si WebView2 difiere).
+  - Tests: resolución portable → datos → creación por defecto; `file_url` con espacios, tildes, `#`, `?`, `%` (p. ej. `C:\Users\Pedro\Proyectos Activos\Omowser\home.html`); `html()` contiene el formulario DuckDuckGo Lite y los hooks del selector; `is_home_url`.
+
+### Configuración y buscadores (`src/config.rs`)
+- [ ] Crear `src/config.rs` y mover allí `config_path`, `load_hibernation_timeout` y `parse_hibernation_timeout` desde `src/tabs.rs` (conservar los tests actuales de `parse_hibernation_timeout`).
+- [ ] `enum SearchEngine` (derive `Clone, Copy, Debug, PartialEq, Eq`): variantes `DuckDuckGoLite`, `Brave`, `Google`, `Startpage`, `Mojeek`; métodos `id()`, `label()`, `template()`, `ALL`, `Default` = DuckDuckGoLite y `from_id(&str) -> Option<Self>` (comparar `trim().to_ascii_lowercase()` contra los ids de la tabla). Tests de ida y vuelta, id desconocido → `None` y defecto.
+- [ ] `Config { hibernation_timeout: Duration, search_engine: SearchEngine }`; `Config::load()` lee `config_path()` y aplica defaults (hibernación inválida → 300 s; buscador ausente o inválido → DuckDuckGoLite). Mantener la regla de `hibernation_secs` (1..=`MAX_HIBERNATION_SECS`; si no, default).
+- [ ] `Config::set_search_engine(&mut self, engine) -> io::Result<()>`: actualizar `config.txt` en disco antes de confirmar el estado. Ruta: el archivo existente resuelto por `config_path()`; si no existe ninguno, `data_dir()/config.txt`. Conservar BOM, comentarios y demás líneas/claves (`hibernation_secs`) verbatim; reemplazar la primera línea cuya clave sea `search_engine` (ignorando mayúsculas y espacios alrededor) por `search_engine=<id>`, eliminar duplicados de esa clave o añadir la línea al final si no existe. Escritura atómica reutilizando `storage::write_atomic` (cambiarlo a `pub(crate)` en `src/storage.rs`). Si la escritura falla, devolver error sin cambiar `self.search_engine`.
+- [ ] Tests: parseo con ambas claves; valor de buscador desconocido → default; `set_search_engine` crea archivo si no existe, conserva comentarios y `hibernation_secs`, reemplaza un valor existente y escribe formato `search_engine=brave\n`; error de escritura (ruta bloqueada por un archivo) deja el estado en memoria intacto.
+
+### Script inyectado y overlay dinámico (`SCRIPT` en `src/tabs.rs`)
+- [ ] Reemplazar la constante `SEARCH_URL` del overlay por estado mutable inicializado a DuckDuckGo Lite (`let searchUrl = "https://lite.duckduckgo.com/lite/?q="; let searchLabel = "DuckDuckGo Lite";`). `go()` usa `searchUrl + encodeURIComponent(value)`. El placeholder del input usa `"Buscar en " + searchLabel + " o escribir una URL"` tanto al crear el overlay como al cambiar el buscador.
+- [ ] Agregar al `SCRIPT`:
+  - `window.__omowserSetSearchUrl = function (template, label) { ... }`: actualiza `searchUrl`/`searchLabel` y el placeholder del overlay si ya existe.
+  - `window.__omowserSearchConfig = function (config) { ... }`: llama a `window.__omowserHomeSearchConfig(config)` si la página la definió.
+  - `window.__omowserSearchResult = function (result) { ... }`: si `result.ok` actualiza el buscador activo con `result.template`/`result.label` (afecta el overlay de esa pestaña), llama a `window.__omowserHomeSearchResult(result)` si existe y, si hay `result.message`, lo muestra con `window.__omowserToast`.
+- [ ] En `build_webview`/`ensure_webview`: recibir el `SearchEngine` actual y construir el script de inicialización con `format!("{SCRIPT}\nwindow.__omowserSetSearchUrl({}, {});", json_string(engine.template()), json_string(engine.label()))` (usar `crate::storage::json_string`; no interpolar texto sin escapar). Test de que el script generado escapa correctamente plantilla y etiqueta.
+- [ ] Al cambiar el buscador con éxito a nivel nativo, evaluar `window.__omowserSetSearchUrl(<template>, <label>)` en **todas** las pestañas con `webview` vivo para que el overlay de pestañas existentes use el nuevo buscador de inmediato; las nuevas ya nacen con la configuración actual.
+- [ ] En la página de inicio, `Ctrl+L` sigue abriendo el campo vacío (`pageUrl()` devuelve `""` para `file:`).
+
+### IPC y manejo nativo (`src/tabs.rs`)
+- [ ] Extender `IpcMessage` y `parse_ipc_message` (con tests):
+  - `"search-config"` exacto → `SearchConfig`.
+  - `"search-engine\n<id>"` → `SetSearchEngine(id)`; rechazar si el id está vacío o contiene `\n`/`\r`; la allowlist se valida en el handler.
+- [ ] Agregar eventos `Event::SearchConfig { id, source }` y `Event::SetSearchEngine { id, source, engine: String }` y despacharlos desde el `with_ipc_handler`.
+- [ ] `Event::SearchConfig`:
+  - [ ] Exigir `active_document_matches(id, &source)`.
+  - [ ] Evaluar en la pestaña activa `window.__omowserSearchConfig && window.__omowserSearchConfig(<json>)` con `{ "engineId", "label", "template", "engines": [{ "id", "label" }, ...] }` usando `json_string` para escapar.
+- [ ] `Event::SetSearchEngine`:
+  - [ ] Exigir `active_document_matches(id, &source)` y `home::is_home_url(&source)` (solo la página de inicio local puede cambiar el buscador; ni páginas remotas ni iframes).
+  - [ ] Resolver `SearchEngine::from_id(&engine)`; si es `None`, responder `{ "ok": false, "message": "Buscador no válido" }` sin tocar disco ni estado.
+  - [ ] Persistir con `Config::set_search_engine`; si falla, `eprintln!` y responder `{ "ok": false, "message": "No se pudo cambiar el buscador" }` sin cambiar el estado.
+  - [ ] Si persiste: actualizar `self.search_engine`, aplicar `__omowserSetSearchUrl` a todas las pestañas con WebView vivo y responder al remitente evaluando `window.__omowserSearchResult && window.__omowserSearchResult(<json>)` con `{ "ok": true, "engineId", "label", "template", "message": "Buscador cambiado a <label>" }`.
+- [ ] Ajustar `same_document` para URLs `file:` si hace falta: debe aceptar `source == current` para la URL `file:///.../home.html` real que reporta `webview.url()` (no rechazar por esquema), y seguir rechazando `about:blank`, cadenas vacías, iframes y URLs distintas. Verificar manualmente y agregar test con URLs `file:` equivalentes; normalizar mayúsculas de esquema/unidad y `%xx` si WebView2 no coincide byte a byte.
+
+### Integración de pestañas (`src/tabs.rs`, `src/main.rs`)
+- [ ] `src/main.rs`: agregar `mod config;` y `mod home;`.
+- [ ] `Browser`: cargar `Config::load()` al iniciar; guardar el `SearchEngine` actual en el estado y usar el `hibernation_timeout` de la configuración en lugar de `load_hibernation_timeout()`; `hibernate_expired` y `next_hibernation` siguen usando el timeout.
+- [ ] `open_tab()`: asignar `url: crate::home::url()` a cada pestaña nueva; eliminar `START_URL` y la carga de `https://duckduckgo.com`.
+- [ ] `build_webview`: recibir el `SearchEngine` actual y el script generado; mantener el orden actual (crear WebView sin URL, `blocker::attach`, `load_url`); no romper el bloqueo de red ni `with_new_window_req_handler`.
+- [ ] Comportamiento que debe conservarse: `Ctrl+T` abre el inicio local; `Ctrl+R` recarga `file://`; `Alt+←/→` navegan historial (volver de resultados al inicio); hibernación guarda la URL `file://` y al reactivar recarga el inicio; resize, foco y título (`[1/1] Nueva pestaña` con `<title>Nueva pestaña</title>`); `Ctrl+D` no guarda el inicio porque no es `http(s)`; el bloqueador no interfiere con `file://` (host vacío).
+
+### Documentación, verificación y cierre
+- [ ] Actualizar `README.md`: atajo `Enter` "busca en el buscador por defecto (DuckDuckGo Lite)"; sección de página de inicio (resolución, edición y borrado de `home.html`), selector de buscador, clave `search_engine` y valores admitidos; aclarar que el inicio no muestra marcadores y que los cambios en `home.html` se ven con `Ctrl+R` o en una pestaña nueva.
+- [ ] Verificar: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release` y `cargo run --release`.
+- [ ] Medir y documentar en `docs/consumo-recursos.md`: pestaña de inicio local frente a la página anterior de DuckDuckGo (Working Set, Private Bytes, procesos, CPU) y delta de tamaño de `target\release\omowser.exe`.
+- [ ] Al cerrar, solo tras la confirmación del usuario: actualizar `STATUS.md` (versión actual `1.2.0`), llevar `Cargo.toml`/`Cargo.lock` a `1.2.0`, hacer commit, crear el tag `v1.2.0` y ejecutar `git push && git push --tags`.
+
+### Orden sugerido
+1. `Config`/`SearchEngine` y tests (mover la lectura de hibernación).
+2. `home.rs` + `assets/home.html` y tests; integrar `home::url()` en `open_tab()`.
+3. Script inyectado dinámico + `build_webview` con el buscador actual.
+4. IPC `search-config`/`search-engine`, validación, persistencia y respuesta.
+5. Selector y buscador en `assets/home.html`, pruebas manuales.
+6. README, mediciones, prueba manual del usuario y cierre.
+
+### Verificación manual del usuario (antes de commit/tag)
+- [ ] Primer arranque sin `home.html` ni `config.txt`: se crea `home.html` en la carpeta de datos activa y la pestaña inicial carga al instante aun sin red.
+- [ ] Escribir una búsqueda en la página de inicio y pulsar `Enter` navega a resultados de DuckDuckGo Lite; con `Ctrl+L`, escribir una búsqueda y pulsar `Enter` también.
+- [ ] El selector de la página de inicio lista los 5 buscadores; cambiar a Brave/Google/etc. muestra aviso, actualiza la página, el overlay de pestañas existentes y nuevas usa el nuevo buscador, y tras reiniciar se mantiene; `config.txt` contiene `search_engine=<id>` sin perder `hibernation_secs` ni comentarios.
+- [ ] `config.txt` con `search_engine=invalido` o sin la clave → DuckDuckGo Lite; cambio con configuración no escribible → aviso y selector revertido.
+- [ ] Editar `home.html` (por ejemplo color o título) se refleja con `Ctrl+R` o pestaña nueva; borrar `home.html` regenera la plantilla por defecto al abrir la siguiente pestaña.
+- [ ] `Ctrl+T/W/Tab`, `Ctrl+Shift+Tab`, `Alt+←/→` (volver al inicio desde resultados), `Ctrl+R`, `Ctrl+D` en webs https, hibernación (el inicio restaurado sigue siendo local) y redimensionado/foco sin regresiones.
+- [ ] La página de inicio no hace peticiones de red al cargar (CSP y sin recursos externos), no muestra marcadores y el overlay sigue funcionando en sitios con CSP estricta.

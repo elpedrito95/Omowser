@@ -331,7 +331,7 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Escritura recuperable: tmp + `sync_all`, backup del principal y rename final.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = sidecar(path, "tmp");
     let bak = sidecar(path, "bak");
 

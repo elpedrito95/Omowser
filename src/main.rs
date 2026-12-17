@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
 mod blocker;
+mod config;
+mod home;
 mod storage;
 mod tabs;
 mod window;
