@@ -1366,6 +1366,9 @@ const SCRIPT: &str = r##"
   let helpPendingOpen = false;
   let helpPreviousFocus = null;
   let helpPressedKeys = new Set();
+  // Teclas cuyo keydown ya se cortó (atajo, overlay o ayuda): también se
+  // cortan su keypress y keyup aunque el overlay se cierre en el keydown.
+  let suppressedKeys = new Set();
   let homeHintHost = null;
 
   function ensureToast() {
@@ -2134,6 +2137,7 @@ const SCRIPT: &str = r##"
     if (action === "help") {
       event.preventDefault();
       event.stopImmediatePropagation();
+      suppressedKeys.add(keyId);
       if (!event.repeat) {
         helpPressedKeys.add(keyId);
         runShortcut("help");
@@ -2143,6 +2147,7 @@ const SCRIPT: &str = r##"
     if (helpOpen) {
       event.preventDefault();
       event.stopImmediatePropagation();
+      suppressedKeys.add(keyId);
       if (event.key === "Escape") {
         closeHelp();
         return;
@@ -2167,12 +2172,14 @@ const SCRIPT: &str = r##"
     if (action) {
       event.preventDefault();
       event.stopImmediatePropagation();
+      suppressedKeys.add(keyId);
       runShortcut(action);
       return;
     }
 
     if (isOverlayEvent(event)) {
       event.stopImmediatePropagation();
+      suppressedKeys.add(keyId);
 
       if (bookmarkListOpen) {
         event.preventDefault();
@@ -2219,6 +2226,7 @@ const SCRIPT: &str = r##"
     if (event.key === "Escape" && open) {
       event.preventDefault();
       event.stopImmediatePropagation();
+      suppressedKeys.add(keyId);
       hide();
     }
   }, true);
@@ -2228,9 +2236,13 @@ const SCRIPT: &str = r##"
       const keyId = event.code || event.key || "";
       const inHelp = helpOpen || (helpHost !== null &&
         event.composedPath().indexOf(helpHost) !== -1);
-      if (isOverlayEvent(event) || inHelp || helpPressedKeys.has(keyId)) {
+      if (isOverlayEvent(event) || inHelp || helpPressedKeys.has(keyId) ||
+          suppressedKeys.has(keyId)) {
         event.stopImmediatePropagation();
-        if (type === "keyup") helpPressedKeys.delete(keyId);
+        if (type === "keyup") {
+          helpPressedKeys.delete(keyId);
+          suppressedKeys.delete(keyId);
+        }
       }
     }, true);
   });
@@ -2482,5 +2494,16 @@ mod tests {
         assert!(SCRIPT.contains("card.setAttribute(\"aria-labelledby\""));
         assert!(SCRIPT.contains("if (event.target === backdrop)"));
         assert!(SCRIPT.contains("backdrop-filter:blur(6px)"));
+    }
+
+    #[test]
+    fn script_suprime_keyup_de_teclas_manejadas_por_el_overlay() {
+        assert!(SCRIPT.contains("let suppressedKeys = new Set();"));
+        assert!(SCRIPT.contains("suppressedKeys.add(keyId);"));
+        assert!(SCRIPT.contains("suppressedKeys.has(keyId)"));
+        assert!(SCRIPT.contains("suppressedKeys.delete(keyId);"));
+        assert!(SCRIPT.contains(
+            "if (isOverlayEvent(event) || inHelp || helpPressedKeys.has(keyId) ||\n          suppressedKeys.has(keyId))"
+        ));
     }
 }

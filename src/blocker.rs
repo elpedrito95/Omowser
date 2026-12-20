@@ -22,18 +22,24 @@ pub struct Blocker {
     domains: HashSet<String>,
 }
 
-/// Archivo de blocklist activo: primero junto al ejecutable (modo portable),
-/// luego en el directorio de datos de la app.
+/// Archivo de blocklist activo: en modo instalado solo en la carpeta de datos;
+/// en modo portable, primero junto al ejecutable y luego en la carpeta de datos.
 pub fn resolved_file() -> Option<PathBuf> {
-    let portable = storage::exe_dir().join("blocklist.txt");
-    if portable.is_file() {
-        return Some(portable);
+    let exe = storage::exe_dir();
+    let data = storage::data_dir();
+    let installed = storage::is_installed();
+    if installed {
+        return storage::resolve_blocklist_file(
+            &exe,
+            &data,
+            true,
+            false,
+            data.join("blocklist.txt").is_file(),
+        );
     }
-    let fallback = storage::data_dir().join("blocklist.txt");
-    if fallback != portable && fallback.is_file() {
-        return Some(fallback);
-    }
-    None
+    let portable = exe.join("blocklist.txt");
+    let fallback = data.join("blocklist.txt");
+    storage::resolve_blocklist_file(&exe, &data, false, portable.is_file(), fallback.is_file())
 }
 
 /// Marca (ruta + mtime) del archivo de blocklist actual para detectar cambios.

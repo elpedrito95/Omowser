@@ -2,6 +2,10 @@
 /target/
 **/*.rs.bk
 
+# Instalador (salida local)
+/dist/
+/installed.marker
+
 # Depuración y binarios de Visual Studio / MSVC
 *.pdb
 *.ilk

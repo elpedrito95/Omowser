@@ -12,28 +12,63 @@ pub fn html() -> &'static str {
     HOME_TEMPLATE
 }
 
-/// Ruta de `home.html`: primero junto al ejecutable (modo portable), si no
-/// en la carpeta de datos; si no existe se escribe la plantilla embebida.
+/// Ruta de `home.html`: en modo instalado siempre en `%LOCALAPPDATA%\Omowser`;
+/// en modo portable, primero junto al ejecutable y si no en la carpeta de
+/// datos. Si falta el archivo, se escribe la plantilla embebida.
 pub fn resolved_path() -> PathBuf {
-    resolve_in(&storage::exe_dir(), &storage::data_dir())
+    let exe = storage::exe_dir();
+    let installed = storage::is_installed();
+    let data = storage::data_dir();
+
+    if installed {
+        // Modo instalado: no se consulta la carpeta del ejecutable.
+        let target = storage::resolve_home_file(&exe, &data, true, false, false);
+        ensure_home_file(&target);
+        return target;
+    }
+
+    let portable_exists = exe.join("home.html").is_file();
+    let target = storage::resolve_home_file(
+        &exe,
+        &data,
+        false,
+        portable_exists,
+        data.join("home.html").is_file(),
+    );
+    if !portable_exists {
+        ensure_home_file(&target);
+    }
+    target
 }
 
-fn resolve_in(exe_dir: &Path, data_dir: &Path) -> PathBuf {
-    let portable = exe_dir.join("home.html");
-    if portable.is_file() {
-        return portable;
+/// Crea la carpeta y escribe la plantilla embebida si `home.html` falta.
+fn ensure_home_file(target: &Path) {
+    if target.is_file() {
+        return;
     }
-    let target = data_dir.join("home.html");
-    if !target.is_file() {
-        if let Some(parent) = target.parent()
-            && !parent.as_os_str().is_empty()
-            && let Err(err) = fs::create_dir_all(parent)
-        {
-            eprintln!("No se pudo crear la carpeta de la página de inicio: {err}");
-        }
-        if let Err(err) = fs::write(&target, html()) {
-            eprintln!("No se pudo escribir la página de inicio: {err}");
-        }
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        eprintln!("No se pudo crear la carpeta de la página de inicio: {err}");
+    }
+    if let Err(err) = fs::write(target, html()) {
+        eprintln!("No se pudo escribir la página de inicio: {err}");
+    }
+}
+
+#[cfg(test)]
+fn resolve_in(exe_dir: &Path, data_dir: &Path) -> PathBuf {
+    let portable_exists = exe_dir.join("home.html").is_file();
+    let target = storage::resolve_home_file(
+        exe_dir,
+        data_dir,
+        false,
+        portable_exists,
+        data_dir.join("home.html").is_file(),
+    );
+    if !portable_exists {
+        ensure_home_file(&target);
     }
     target
 }

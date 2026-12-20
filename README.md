@@ -2,11 +2,39 @@
 
 Navegador web ultraligero para Windows construido en Rust con `tao` (ventana nativa) y `wry` (WebView2). No usa Tauri, Electron ni frameworks web para la interfaz: la UI nativa es mínima y el contenido se muestra con el runtime de WebView2 que ya trae Windows.
 
+## Descarga e instalación
+
+La distribución oficial es un único instalador por versión: `Omowser-Setup-<versión>.exe`, publicado en GitHub Releases (`https://github.com/elpedrito95/Omowser/releases` cuando el repositorio esté público). No se publica ZIP portable oficial; el ejecutable compilado localmente sigue funcionando en modo portable.
+
+- Se instala por usuario, sin permisos de administrador, en `%LOCALAPPDATA%\Programs\Omowser`.
+- Crea el acceso directo «Omowser» en el menú Inicio, lo registra en el buscador de aplicaciones de Windows y permite abrirlo con `Win+R` → `omowser` (mediante `App Paths`).
+- El acceso directo al escritorio es opcional y está desmarcado por defecto.
+- Usa el identificador de aplicación `elpedrito95.Omowser` (el mismo del acceso directo y de la ventana) y el icono propio de Omowser en ejecutable, instalador, accesos directos, ventana, barra de tareas y Aplicaciones instaladas.
+- Al finalizar, la casilla `Ejecutar Omowser` está marcada por defecto y se puede desmarcar; no se configura ningún autoarranque con Windows.
+- No se registra como navegador predeterminado ni asocia `http`, `https` o tipos de archivo, y no abre URLs recibidas por argumento.
+- Si falta Microsoft Edge WebView2 Runtime, el instalador muestra un aviso en español con el enlace oficial de descarga y no continúa; no lo descarga ni lo empaqueta.
+
+El instalador no está firmado con un certificado de código. Es esperable que SmartScreen muestre el aviso «Windows protegió tu PC»: pulsa «Más información» y luego «Ejecutar de todas formas». Una versión futura podrá añadir firma Authenticode sin cambiar el diseño.
+
+Actualización y reinstalación:
+
+- Las actualizaciones son manuales: se ejecuta el instalador de la versión nueva encima de la anterior y se conservan los datos.
+- Si Omowser está abierto, el instalador lo cierra antes de reemplazar el ejecutable y no lo vuelve a abrir automáticamente.
+- El `AppId` es fijo, por lo que reinstalar no duplica la entrada en Aplicaciones instaladas.
+
+Desinstalación desde Configuración:
+
+- Elimina siempre el programa, la marca de instalación, los accesos directos, la entrada `App Paths`, la entrada de Aplicaciones instaladas y la carpeta `%LOCALAPPDATA%\Programs\Omowser` sin residuos.
+- Pregunta si se quieren borrar también los datos de `%LOCALAPPDATA%\Omowser` (incluido el perfil de WebView2). La opción por defecto es **No** (conservar los datos para una reinstalación posterior). Si se responde **Sí**, se borra la carpeta completa.
+
+Limitación conocida del Administrador de tareas: `omowser.exe` aparece como Omowser con su icono, pero los procesos `msedgewebview2.exe` siguen apareciendo aparte como «Administrador de WebView2». No se usa MSIX ni `--single-process`; unificar esos procesos no es un objetivo de esta versión.
+
 ## Requisitos
 
 - Windows 10 u 11 (64 bits).
 - Microsoft Edge WebView2 Runtime (preinstalado en Windows 11 y en la mayoría de Windows 10 actualizados).
-- Para compilar: Rust estable con el toolchain MSVC (`rustup default stable-msvc`).
+- Para compilar: Rust estable con el toolchain MSVC (`rustup default stable-msvc`) y el `rc.exe` del Windows SDK (lo usa `winresource` para incrustar icono, manifiesto y versión).
+- Para generar el instalador: Inno Setup 6 (por ejemplo `winget install --id JRSoftware.InnoSetup` o el instalador oficial de `https://jrsoftware.org/isdl.php`). No hace falta para compilar ni ejecutar Omowser.
 
 ## Compilar y ejecutar
 
@@ -22,6 +50,14 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
 ```
+
+Generar el instalador en local (requiere Inno Setup 6 instalado):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+El script lee la versión una sola vez de `Cargo.toml` (vía `cargo metadata`), ejecuta `cargo build --release`, localiza `ISCC.exe`, compila `installer\omowser.iss` con `/DAppVersion=<versión>` y genera `dist\Omowser-Setup-<versión>.exe`; al terminar comprueba el archivo, muestra su tamaño y calcula su SHA-256. La versión no se repite a mano en el `.iss`: el ejecutable, sus recursos Windows y el instalador toman la versión de `Cargo.toml`.
 
 ## Atajos
 
@@ -68,9 +104,10 @@ Cada pestaña nueva abre una página de inicio local (`file://`) mínima: sin re
 
 Resolución de `home.html`:
 
-1. Si existe `home.html` junto al ejecutable (modo portable), se usa ese.
-2. Si no, se usa `home.html` en la carpeta de datos activa (ver abajo).
-3. Si no existe ninguno, se escribe la plantilla embebida en la carpeta de datos activa y se carga esa copia editable.
+1. En modo instalado (`installed.marker` junto al ejecutable), se usa siempre `home.html` dentro de `%LOCALAPPDATA%\Omowser`; no se consulta la carpeta del ejecutable.
+2. En modo portable, si existe `home.html` junto al ejecutable, se usa ese.
+3. Si no, se usa `home.html` en la carpeta de datos activa (ver abajo).
+4. Si no existe ninguno, se escribe la plantilla embebida en la carpeta de datos activa y se carga esa copia editable.
 
 El selector de la página de inicio cambia el buscador por defecto para el inicio y para el overlay `Ctrl+L`, en todas las pestañas abiertas, y lo guarda en `config.txt` como `search_engine=<id>`. Buscadores admitidos:
 
@@ -94,49 +131,65 @@ El WebView de cada pestaña se crea recién cuando se activa (lazy loading). Las
 
 ## Archivos de datos y configuración
 
-Omowser funciona en modo portable cuando la carpeta del ejecutable permite escribir: todos los archivos de datos quedan junto a `omowser.exe`.
+Omowser tiene dos modos de rutas:
 
-Si la carpeta del ejecutable es de solo lectura (p. ej. `Program Files`), los datos se guardan en:
+- **Modo instalado:** cuando existe `installed.marker` junto a `omowser.exe` (lo instala el instalador en `%LOCALAPPDATA%\Programs\Omowser`), todos los datos —`bookmarks.txt`, `config.txt`, `blocklist.txt`, `home.html` y el perfil `WebView2`— se leen y escriben **solo** en `%LOCALAPPDATA%\Omowser`. No se consultan archivos ni perfiles junto al ejecutable (tampoco el perfil legado `omowser.exe.WebView2`), y no se hace la prueba de escritura en la carpeta del programa.
+- **Modo portable:** sin la marca de instalación (por ejemplo `target\release\omowser.exe`), si la carpeta del ejecutable permite escribir todos los datos quedan junto a `omowser.exe`. Si es de solo lectura, los datos se guardan en `%LOCALAPPDATA%\Omowser` (salvo los archivos que ya existan junto al ejecutable, que conservan su prioridad en modo portable).
 
-```
-%LOCALAPPDATA%\Omowser
-```
+Migración manual desde 1.3.0 al modo instalado (no hay migración automática): con Omowser cerrado, copia `bookmarks.txt`, `config.txt`, `blocklist.txt` y `home.html` desde la carpeta del ejecutable anterior (por ejemplo `target\release`) a `%LOCALAPPDATA%\Omowser`. El perfil de WebView2 no hace falta copiarlo porque se regenera.
 
 Reglas por archivo:
 
-- **`bookmarks.txt`**: se guarda en la carpeta de datos activa (portable o fallback). Formato de una línea por marcador; los fijados llevan `# omowser:pinned` en la línea anterior:
+- **`bookmarks.txt`**: se guarda en la carpeta de datos activa (instalado, portable o fallback). Formato de una línea por marcador; los fijados llevan `# omowser:pinned` en la línea anterior:
   ```
   https://example.com/ | Título de la página
   # omowser:pinned
   https://fijado.example/ | Otro título
   ```
   Se ignoran líneas vacías y comentarios `#`, salvo `# omowser:pinned`, que marca el siguiente marcador como fijado. Al cargar, los fijados aparecen primero conservando su orden relativo; los archivos anteriores sin la marca se cargan como no fijados. La escritura es atómica y recuperable: se escribe `bookmarks.txt.tmp` con `sync_all`, se renombra el principal a `bookmarks.txt.bak`, se renombra el temporal al principal y se borra el backup. Si al iniciar falta el principal, se recupera `bookmarks.txt.bak`. Las URLs deben ser `http://` o `https://` con host no vacío y sin `|`; el deduplicado compara esquema y autoridad en minúsculas conservando ruta, query y fragment.
-- **`blocklist.txt`**: se busca primero junto al ejecutable (modo portable) y luego en la carpeta de datos. Un dominio por línea; se ignoran líneas vacías y comentarios `#`; admite prefijos `*.`, `.`, `||` y `http(s)://`. Bloquea el dominio y sus subdominios (respuesta HTTP 403 antes de descargar). Si el archivo no existe o está vacío no se instala el interceptor. Al abrir una pestaña nueva se comprueba si cambió el archivo y se recarga; las pestañas existentes conservan su lista hasta que su WebView se recree (hibernación o reapertura).
-- **`home.html`**: página de inicio local. Se resuelve primero junto al ejecutable, luego en la carpeta de datos; si no existe se escribe la plantilla embebida. Es editable y se puede borrar para regenerarla.
-- **`config.txt`**: se busca primero junto al ejecutable y luego en la carpeta de datos. Formato `clave=valor`:
+- **`blocklist.txt`**: en modo portable se busca primero junto al ejecutable y luego en la carpeta de datos; en modo instalado solo en la carpeta de datos. Un dominio por línea; se ignoran líneas vacías y comentarios `#`; admite prefijos `*.`, `.`, `||` y `http(s)://`. Bloquea el dominio y sus subdominios (respuesta HTTP 403 antes de descargar). Si el archivo no existe o está vacío no se instala el interceptor. Al abrir una pestaña nueva se comprueba si cambió el archivo y se recarga; las pestañas existentes conservan su lista hasta que su WebView se recree (hibernación o reapertura).
+- **`home.html`**: página de inicio local. Resolución según el modo indicado arriba; si no existe se escribe la plantilla embebida. Es editable y se puede borrar para regenerarla.
+- **`config.txt`**: en modo portable se busca primero junto al ejecutable y luego en la carpeta de datos; en modo instalado solo en la carpeta de datos. Formato `clave=valor`:
   ```
   hibernation_secs=300
   search_engine=duckduckgo-lite
   ```
   Si `hibernation_secs` falta, es inválido o es 0, se usa el valor por defecto de 300 segundos. Si `search_engine` falta o no está en la lista de buscadores admitidos, se usa `duckduckgo-lite`.
-- **Perfil de WebView2**: se guarda en `WebView2` dentro de la carpeta de datos activa. Si ya existe un perfil portable junto al ejecutable (incluido el nombre legado `omowser.exe.WebView2`), se sigue usando ese perfil.
+- **Perfil de WebView2**: en modo instalado va siempre en `%LOCALAPPDATA%\Omowser\WebView2`. En modo portable se guarda en `WebView2` dentro de la carpeta de datos activa, salvo que ya exista un perfil portable junto al ejecutable (incluido el nombre legado `omowser.exe.WebView2`), que se sigue usando.
 
 ## Seguridad y robustez
 
 - El IPC nativo que recibe atajos, acciones de marcadores y configuración del buscador valida el `id` de la pestaña y la URL del documento remitente (`source`): solo se aceptan mensajes de la pestaña activa y de su documento principal, no de iframes ni de URLs arbitrarias. El cambio de buscador solo se acepta desde la página de inicio local (`home.html`). Las acciones de eliminar/fijar resuelven el marcador por URL canónica en el almacenamiento nativo, sin confiar en índices ni títulos enviados por la página.
 - El overlay, los avisos, la ayuda `F1` y la pista del inicio usan shadow DOM cerrado y estilos mediante `CSSStyleSheet`/`adoptedStyleSheets` con fallback a `<style>`, para funcionar en sitios con CSP estricta. La ayuda y la pista son DOM local al script inyectado: no agregan procesos, WebViews, mensajes IPC ni funciones globales nuevas.
 - `[profile.release]` usa optimización por tamaño (`opt-level = "z"`, `lto = true`, `strip = true`, `panic = "abort"`, `codegen-units = 1`).
+- El ejecutable incrusta icono, manifiesto (`asInvoker` y `supportedOS` de Windows 10/11, sin declarar DPI awareness) y `VERSIONINFO` con `winresource` solo en compilación; el icono de ventana y barra de tareas usa el recurso ya incrustado (`IconExtWindows::from_resource(1, None)`), sin buffers RGBA extra en el binario.
+- Identidad de aplicación: AUMID `elpedrito95.Omowser` fijado con `SetCurrentProcessExplicitAppUserModelID` antes de crear la ventana, el mismo que usan los accesos directos; si Windows devuelve error, la app arranca igualmente.
 
 ## Estructura del proyecto
 
-- `src/main.rs`: bucle de eventos, cierre, resize, foco y temporizador de hibernación.
-- `src/window.rs`: ventana nativa centrada al 80 % de la pantalla.
+- `src/main.rs`: bucle de eventos, cierre, resize, foco, temporizador de hibernación y fijado del AUMID.
+- `src/window.rs`: ventana nativa centrada al 80 % de la pantalla con icono desde el recurso embebido.
 - `src/tabs.rs`: pestañas, `WebContext` compartido, IPC validado, overlay, avisos, ayuda `F1`, pista del inicio, hibernación y bloqueo.
 - `src/blocker.rs`: carga y recarga de `blocklist.txt` e intercepción WebView2.
-- `src/storage.rs`: rutas de datos con fallback, persistencia atómica y marcadores.
+- `src/storage.rs`: modos instalado/portable, resolución pura de rutas de datos y perfil, persistencia atómica y marcadores.
 - `src/config.rs`: `Config`, buscadores admitidos (`SearchEngine`) y lectura/escritura de `config.txt`.
 - `src/home.rs` y `assets/home.html`: resolución, URL y plantilla embebida de la página de inicio local.
+- `assets/omowser.ico` y `assets/omowser.manifest`: icono multi-resolución y manifiesto de Windows.
+- `build.rs`: recursos Windows con `winresource` (icono, manifiesto y versión derivada de `Cargo.toml`).
+- `installer/omowser.iss` e `installer/installed.marker`: script de Inno Setup 6 y marca de modo instalado.
+- `scripts/build-installer.ps1`: compilación local del instalador y cálculo del SHA-256.
+- `.github/workflows/ci.yml`: CI de formato, clippy, tests y build release.
+- `.github/workflows/release.yml`: workflow de release (instalador, artefacto y borrador en GitHub Releases).
 
-## CI
+## CI y workflow de release
 
-El flujo de GitHub Actions (`.github/workflows/ci.yml`, `windows-latest`) ejecuta `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release`.
+`.github/workflows/ci.yml` (`windows-latest`) ejecuta en cada push y pull request `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` y `cargo build --release`; no necesita Inno Setup.
+
+`.github/workflows/release.yml`:
+
+- Se dispara con el push de un tag `v*` o manualmente con `workflow_dispatch`. Tiene permisos de solo lectura a nivel general y `contents: write` únicamente en el job de publicación.
+- En el job de compilación (`windows-latest`) deriva la versión de `Cargo.toml` una sola vez; si es un tag, comprueba que sea exactamente `v<versión>` y falla con un mensaje claro si no coincide. Ejecuta `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release` y `scripts/build-installer.ps1`.
+- Usa el Inno Setup preinstalado en el runner y, solo si `ISCC.exe` no estuviera disponible, lo instala como respaldo con Chocolatey.
+- Sube como artefacto el instalador `Omowser-Setup-<versión>.exe` y su archivo `.sha256` con las acciones oficiales de GitHub (`checkout`, `rust-toolchain`, `upload-artifact`/`download-artifact`), sin acciones de terceros y sin subir ZIP portables ni `target/`/`dist/` completos.
+- En push de tags, el job de publicación descarga el artefacto y crea un release **en borrador** con `gh release create` (`--draft`), cuyo cuerpo incluye el SHA-256, los requisitos de WebView2 y el aviso de SmartScreen. El release queda pendiente de revisión y publicación manual en GitHub.
+- `workflow_dispatch` sirve para probar la compilación del instalador y descargar el artefacto sin crear ningún release.

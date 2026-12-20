@@ -13,6 +13,14 @@ use tao::{
 };
 
 fn main() -> wry::Result<()> {
+    // AUMID explícito para agrupar la ventana en la barra de tareas con el
+    // icono y el nombre del acceso directo. Un error de Windows no impide iniciar.
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(
+            &windows::core::HSTRING::from(window::APP_USER_MODEL_ID),
+        );
+    }
+
     let event_loop = EventLoopBuilder::<tabs::Event>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 

@@ -1,0 +1,147 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Version desde Cargo.toml
+        id: version
+        shell: pwsh
+        run: |
+          $metadata = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json)
+          $package = $metadata.packages | Where-Object { $_.name -eq 'omowser' } | Select-Object -First 1
+          if (-not $package -or -not $package.version) {
+            throw 'No se encontro el paquete omowser en Cargo.toml.'
+          }
+          $version = [string]$package.version
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Version: $version"
+      - name: Comprobar tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $expected = "v$env:VERSION"
+          if ($env:TAG -ne $expected) {
+            throw "El tag $env:TAG no coincide con la version de Cargo.toml ($expected)."
+          }
+      - name: Formato
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+      - name: Build release
+        run: cargo build --release
+      - name: Asegurar Inno Setup 6
+        shell: pwsh
+        run: |
+          $candidates = @()
+          $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($cmd -and $cmd.Path) {
+            $candidates += $cmd.Path
+          }
+          if ($env:ProgramFiles) {
+            $candidates += (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          }
+          if (${env:ProgramFiles(x86)}) {
+            $candidates += (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+          }
+          $iscc = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host 'ISCC.exe no encontrado; instalando Inno Setup como respaldo.'
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw 'No se pudo instalar Inno Setup 6.'
+            }
+          } else {
+            Write-Host "ISCC.exe encontrado: $iscc"
+          }
+      - name: Generar instalador
+        shell: pwsh
+        run: .\scripts\build-installer.ps1
+      - name: Generar SHA-256
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $installer = Join-Path 'dist' "Omowser-Setup-$env:VERSION.exe"
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw "No se genero el instalador esperado: $installer"
+          }
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = "$hash  Omowser-Setup-$env:VERSION.exe"
+          Set-Content -LiteralPath "$installer.sha256" -Value $line -Encoding ascii
+          Write-Host "SHA-256: $hash"
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: Omowser-Setup-${{ steps.version.outputs.version }}
+          path: |
+            dist/Omowser-Setup-${{ steps.version.outputs.version }}.exe
+            dist/Omowser-Setup-${{ steps.version.outputs.version }}.exe.sha256
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Descargar artefacto
+        uses: actions/download-artifact@v4
+        with:
+          name: Omowser-Setup-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Crear release en borrador
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $installer = Join-Path 'dist' "Omowser-Setup-$env:VERSION.exe"
+          $shaFile = "$installer.sha256"
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw "Falta el instalador descargado: $installer"
+          }
+          if (-not (Test-Path -LiteralPath $shaFile -PathType Leaf)) {
+            throw "Falta el SHA-256 descargado: $shaFile"
+          }
+          $sha = ((Get-Content -LiteralPath $shaFile -Raw).Trim() -split '\s+')[0]
+          $notes = @"
+          Omowser $env:VERSION
+
+          Instalador: Omowser-Setup-$env:VERSION.exe
+          SHA-256: $sha
+
+          Requisitos: Windows 10 u 11 de 64 bits y Microsoft Edge WebView2 Runtime.
+
+          Aviso de SmartScreen: el instalador no tiene firma de codigo. Si Windows muestra "Windows protegio tu PC", pulsa "Mas informacion" y luego "Ejecutar de todas formas".
+
+          Si falta WebView2 Runtime, el instalador muestra el enlace oficial de descarga antes de continuar.
+          "@
+          Set-Content -LiteralPath 'release-notes.md' -Value $notes -Encoding utf8
+          gh release create $env:TAG $installer --draft --title "Omowser $env:VERSION" --notes-file release-notes.md
+          if ($LASTEXITCODE -ne 0) {
+            throw 'gh release create fallo.'
+          }

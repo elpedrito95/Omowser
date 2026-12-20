@@ -123,16 +123,22 @@ impl Config {
 }
 
 fn config_path() -> PathBuf {
-    let portable = storage::exe_dir().join("config.txt");
-    if portable.is_file() {
-        return portable;
+    let exe = storage::exe_dir();
+    let data = storage::data_dir();
+    let installed = storage::is_installed();
+    if installed {
+        return storage::resolve_data_file(&exe, &data, true, "config.txt", false, false);
     }
-    let fallback = storage::data_dir().join("config.txt");
-    if fallback.is_file() {
-        fallback
-    } else {
-        portable
-    }
+    let portable = exe.join("config.txt");
+    let fallback = data.join("config.txt");
+    storage::resolve_data_file(
+        &exe,
+        &data,
+        false,
+        "config.txt",
+        portable.is_file(),
+        fallback.is_file(),
+    )
 }
 
 fn parse_hibernation_timeout(contents: &str) -> Option<Duration> {

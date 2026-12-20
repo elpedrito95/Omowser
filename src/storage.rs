@@ -9,6 +9,9 @@ use std::{
 /// Comentario que precede a un marcador fijado en `bookmarks.txt`.
 const PINNED_MARKER: &str = "# omowser:pinned";
 
+/// Marca junto al ejecutable que activa el modo instalado (Inno Setup).
+pub(crate) const INSTALLED_MARKER: &str = "installed.marker";
+
 /// Marcador individual persistido como `URL | Título`, precedido por
 /// `PINNED_MARKER` cuando está fijado.
 #[derive(Clone)]
@@ -59,25 +62,159 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Carpeta de datos de la app: junto al ejecutable si se puede escribir;
-/// si no (p. ej. Program Files), `%LOCALAPPDATA%\Omowser`.
-pub fn data_dir() -> PathBuf {
-    let dir = exe_dir();
-    if is_dir_writable(&dir) {
-        return dir;
-    }
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let fallback = base.join("Omowser");
-    let _ = fs::create_dir_all(&fallback);
-    fallback
+/// `true` si existe `installed.marker` junto al ejecutable.
+pub fn is_installed() -> bool {
+    exe_dir().join(INSTALLED_MARKER).is_file()
 }
 
-/// Carpeta del perfil de WebView2. Respeta un perfil portable ya existente
-/// junto al ejecutable (incluido el nombre legado `omowser.exe.WebView2`).
+/// Base de datos del usuario: `%LOCALAPPDATA%` (o temporal si falta).
+fn local_appdata_base() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Resuelve la carpeta de datos sin tocar el disco.
+/// En modo instalado siempre usa `%LOCALAPPDATA%\Omowser`; en modo portable
+/// usa la carpeta del ejecutable si permite escribir, o el fallback si no.
+pub(crate) fn resolve_data_dir(
+    exe_dir: &Path,
+    marca_existe: bool,
+    local_appdata: &Path,
+    carpeta_escribible: bool,
+) -> PathBuf {
+    if marca_existe || !carpeta_escribible {
+        local_appdata.join("Omowser")
+    } else {
+        exe_dir.to_path_buf()
+    }
+}
+
+/// Resuelve la carpeta del perfil WebView2 sin tocar el disco.
+/// En modo instalado siempre usa `data_dir/WebView2`; sin marca conserva la
+/// prioridad portable (perfil legado, `WebView2` junto al exe si es escribible
+/// o fallback en la carpeta de datos).
+pub(crate) fn resolve_profile_dir(
+    exe_dir: &Path,
+    exe_name: &str,
+    marca_existe: bool,
+    local_appdata: &Path,
+    carpeta_escribible: bool,
+    perfil_legado_existe: bool,
+    perfil_portable_existe: bool,
+) -> PathBuf {
+    let data = local_appdata.join("Omowser");
+    if marca_existe {
+        return data.join("WebView2");
+    }
+    if perfil_legado_existe {
+        return exe_dir.join(format!("{exe_name}.WebView2"));
+    }
+    let portable = exe_dir.join("WebView2");
+    if perfil_portable_existe || carpeta_escribible {
+        return portable;
+    }
+    data.join("WebView2")
+}
+
+/// Ubicación de un archivo de datos (`config.txt`, `home.html`, `blocklist.txt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DataFileLocation {
+    Portable,
+    Data,
+    Missing,
+}
+
+/// Decide dónde buscar o escribir un archivo de datos sin tocar el disco.
+/// En modo instalado no consulta la carpeta del ejecutable.
+pub(crate) fn locate_data_file(
+    marca_existe: bool,
+    portable_existe: bool,
+    data_existe: bool,
+) -> DataFileLocation {
+    if marca_existe {
+        return DataFileLocation::Data;
+    }
+    if portable_existe {
+        DataFileLocation::Portable
+    } else if data_existe {
+        DataFileLocation::Data
+    } else {
+        DataFileLocation::Missing
+    }
+}
+
+/// Ruta de un archivo de datos como `config.txt`: en modo instalado siempre
+/// dentro de `data_dir`; sin marca prefiere el archivo junto al ejecutable,
+/// luego el de datos y, si no existe ninguno, conserva el fallback al portable.
+pub(crate) fn resolve_data_file(
+    exe_dir: &Path,
+    data_dir: &Path,
+    marca_existe: bool,
+    name: &str,
+    portable_exists: bool,
+    data_exists: bool,
+) -> PathBuf {
+    match locate_data_file(marca_existe, portable_exists, data_exists) {
+        DataFileLocation::Portable | DataFileLocation::Missing => exe_dir.join(name),
+        DataFileLocation::Data => data_dir.join(name),
+    }
+}
+
+/// Ruta de `home.html`: en modo instalado siempre en `data_dir`; sin marca usa
+/// el archivo junto al ejecutable si existe y, si no, el de `data_dir`.
+pub(crate) fn resolve_home_file(
+    exe_dir: &Path,
+    data_dir: &Path,
+    marca_existe: bool,
+    portable_exists: bool,
+    data_exists: bool,
+) -> PathBuf {
+    match locate_data_file(marca_existe, portable_exists, data_exists) {
+        DataFileLocation::Portable => exe_dir.join("home.html"),
+        DataFileLocation::Data | DataFileLocation::Missing => data_dir.join("home.html"),
+    }
+}
+
+/// Ruta de `blocklist.txt`: `None` si el archivo no existe.
+pub(crate) fn resolve_blocklist_file(
+    exe_dir: &Path,
+    data_dir: &Path,
+    marca_existe: bool,
+    portable_exists: bool,
+    data_exists: bool,
+) -> Option<PathBuf> {
+    match locate_data_file(marca_existe, portable_exists, data_exists) {
+        DataFileLocation::Portable => Some(exe_dir.join("blocklist.txt")),
+        DataFileLocation::Data if data_exists => Some(data_dir.join("blocklist.txt")),
+        DataFileLocation::Data | DataFileLocation::Missing => None,
+    }
+}
+
+/// Carpeta de datos de la app: en modo instalado siempre
+/// `%LOCALAPPDATA%\Omowser`; en modo portable, junto al ejecutable si se puede
+/// escribir; si no (p. ej. Program Files), `%LOCALAPPDATA%\Omowser`.
+pub fn data_dir() -> PathBuf {
+    let exe = exe_dir();
+    let installed = is_installed();
+    let writable = !installed && is_dir_writable(&exe);
+    let dir = resolve_data_dir(&exe, installed, &local_appdata_base(), writable);
+    if !installed && writable {
+        return dir;
+    }
+    if let Err(err) = fs::create_dir_all(&dir) {
+        eprintln!("No se pudo crear la carpeta de datos: {err}");
+    }
+    dir
+}
+
+/// Carpeta del perfil de WebView2. En modo instalado vive siempre en
+/// `%LOCALAPPDATA%\Omowser\WebView2`; en modo portable respeta un perfil ya
+/// existente junto al ejecutable (incluido el nombre legado
+/// `omowser.exe.WebView2`).
 pub fn profile_dir() -> PathBuf {
     let exe = exe_dir();
+    let installed = is_installed();
     let exe_name = std::env::current_exe()
         .ok()
         .and_then(|path| {
@@ -85,20 +222,18 @@ pub fn profile_dir() -> PathBuf {
                 .map(|name| name.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| "omowser.exe".to_string());
+    let base = local_appdata_base();
 
-    let legacy = exe.join(format!("{exe_name}.WebView2"));
-    if legacy.is_dir() {
-        return legacy;
+    if installed {
+        // Modo instalado: no se consulta la prueba de escritura ni perfiles
+        // junto al ejecutable, solo la marca de instalación.
+        return resolve_profile_dir(&exe, &exe_name, true, &base, false, false, false);
     }
-    let portable = exe.join("WebView2");
-    if portable.is_dir() {
-        return portable;
-    }
-    if is_dir_writable(&exe) {
-        portable
-    } else {
-        data_dir().join("WebView2")
-    }
+
+    let legacy = exe.join(format!("{exe_name}.WebView2")).is_dir();
+    let portable = exe.join("WebView2").is_dir();
+    let writable = is_dir_writable(&exe);
+    resolve_profile_dir(&exe, &exe_name, false, &base, writable, legacy, portable)
 }
 
 fn is_dir_writable(dir: &Path) -> bool {
@@ -958,5 +1093,124 @@ mod tests {
             "[{\"url\":\"https://e.test/\\\"x\\\"\\\\y\",\"title\":\"linea1\\nlinea2\\t\\u0001\\u2028\",\"pinned\":true},{\"url\":\"https://e.test/2\",\"title\":\"normal\",\"pinned\":false}]"
         );
         assert_eq!(json_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    }
+
+    #[test]
+    fn modo_instalado_ignora_archivos_y_perfiles_portables() {
+        let exe = Path::new(r"C:\Program Files\Omowser");
+        let local = Path::new(r"C:\Users\Pedro\AppData\Local");
+        let data = local.join("Omowser");
+
+        // La marca gana aunque la carpeta del exe sea escribible y existan
+        // archivos y perfiles portables.
+        assert_eq!(resolve_data_dir(exe, true, local, true), data);
+        assert_eq!(
+            resolve_profile_dir(exe, "omowser.exe", true, local, true, true, true),
+            data.join("WebView2")
+        );
+        assert_eq!(
+            resolve_data_file(exe, &data, true, "config.txt", true, true),
+            data.join("config.txt")
+        );
+        assert_eq!(
+            resolve_data_file(exe, &data, true, "config.txt", true, false),
+            data.join("config.txt")
+        );
+        assert_eq!(
+            resolve_home_file(exe, &data, true, true, true),
+            data.join("home.html")
+        );
+        assert_eq!(
+            resolve_blocklist_file(exe, &data, true, true, true),
+            Some(data.join("blocklist.txt"))
+        );
+        assert_eq!(resolve_blocklist_file(exe, &data, true, true, false), None);
+    }
+
+    #[test]
+    fn modo_portable_conserva_rutas_actuales() {
+        let exe = Path::new(r"C:\Program Files\Omowser");
+        let local = Path::new(r"C:\Users\Pedro\AppData\Local");
+        let data = local.join("Omowser");
+
+        // Carpeta del ejecutable escribible: todo junto al exe.
+        assert_eq!(resolve_data_dir(exe, false, local, true), exe);
+        // Carpeta no escribible: fallback a datos.
+        assert_eq!(resolve_data_dir(exe, false, local, false), data);
+
+        // Perfil: legado > WebView2 portable > WebView2 escribible > datos.
+        assert_eq!(
+            resolve_profile_dir(exe, "omowser.exe", false, local, false, true, true),
+            exe.join("omowser.exe.WebView2")
+        );
+        assert_eq!(
+            resolve_profile_dir(exe, "omowser.exe", false, local, true, false, true),
+            exe.join("WebView2")
+        );
+        assert_eq!(
+            resolve_profile_dir(exe, "omowser.exe", false, local, true, false, false),
+            exe.join("WebView2")
+        );
+        assert_eq!(
+            resolve_profile_dir(exe, "omowser.exe", false, local, false, false, false),
+            data.join("WebView2")
+        );
+
+        // Archivos: junto al exe si existe, luego datos y fallback de
+        // `config.txt` al portable cuando no existe ninguno.
+        assert_eq!(
+            resolve_data_file(exe, &data, false, "config.txt", true, true),
+            exe.join("config.txt")
+        );
+        assert_eq!(
+            resolve_data_file(exe, &data, false, "config.txt", false, true),
+            data.join("config.txt")
+        );
+        assert_eq!(
+            resolve_data_file(exe, &data, false, "config.txt", false, false),
+            exe.join("config.txt")
+        );
+        // Inicio: portable si existe; si no, datos aunque falte por crear.
+        assert_eq!(
+            resolve_home_file(exe, &data, false, true, true),
+            exe.join("home.html")
+        );
+        assert_eq!(
+            resolve_home_file(exe, &data, false, false, true),
+            data.join("home.html")
+        );
+        assert_eq!(
+            resolve_home_file(exe, &data, false, false, false),
+            data.join("home.html")
+        );
+        // Blocklist: solo si existe.
+        assert_eq!(
+            resolve_blocklist_file(exe, &data, false, true, true),
+            Some(exe.join("blocklist.txt"))
+        );
+        assert_eq!(
+            resolve_blocklist_file(exe, &data, false, false, true),
+            Some(data.join("blocklist.txt"))
+        );
+        assert_eq!(
+            resolve_blocklist_file(exe, &data, false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn sin_marca_no_se_fuerza_modo_instalado() {
+        let exe = Path::new(r"C:\Apps\Omowser");
+        let local = Path::new(r"C:\Users\Pedro\AppData\Local");
+        let data = local.join("Omowser");
+        assert_eq!(resolve_data_dir(exe, false, local, true), exe);
+        assert_eq!(
+            resolve_data_file(exe, &data, false, "config.txt", true, false),
+            exe.join("config.txt")
+        );
+        assert_eq!(
+            resolve_profile_dir(exe, "omowser.exe", false, local, true, false, true),
+            exe.join("WebView2")
+        );
     }
 }

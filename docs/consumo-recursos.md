@@ -308,6 +308,27 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 
 - **Tamaño de ejecutables:** `target\release\omowser.exe`: 570.880 bytes (0,54 MB), +13.312 bytes (+2,4 %) respecto de los 557.568 bytes de la v1.2.0 por el CSS/secciones de la ayuda, la coordinación de teclado/foco y la pista del inicio.
 
+## Versión 1.4.0 — Instalador de Windows e identidad de aplicación
+
+- **Fecha/hora:** 2026-12-20 16:45:00
+- **Código:** icono multi-resolución y manifiesto incrustados con `winresource` (`build.rs`, `assets/omowser.ico`, `assets/omowser.manifest`), icono de ventana desde el recurso embebido (`IconExtWindows::from_resource`), AUMID `elpedrito95.Omowser`, resolución pura de rutas en modo instalado (`installed.marker` → solo `%LOCALAPPDATA%\Omowser`) frente a portable, instalador Inno Setup 6 (`installer/omowser.iss`), script `scripts/build-installer.ps1` y workflow de release en borrador (`.github/workflows/release.yml`). Sin dependencias de runtime nuevas.
+- **Escenario:** build `target\release\omowser.exe` en modo portable, app abierta en la página de inicio local, sin interacción, con `bookmarks.txt` y `blocklist.txt` existentes y el perfil portable existente; medición sobre el árbol de procesos de Omowser (app + WebView2) durante 15 muestras de 1 s.
+
+| Métrica | Valor |
+|---|---:|
+| CPU app (% total, 8 lógicos) | 0,01 % |
+| CPU app (% de un núcleo) | ~0,08 % |
+| Working Set promedio (app + WebView2) | 335,3 MB |
+| Working Set máximo | 336,5 MB |
+| Private Bytes promedio | 154,0 MB |
+| Private Bytes máximo | 154,4 MB |
+| Procesos (app + WebView2) | 7 |
+| Working Set solo proceso `omowser` | 20,3 MB |
+| Private Bytes solo proceso `omowser` | 3,4 MB |
+
+- **Tamaño de ejecutables:** `target\release\omowser.exe`: 664.576 bytes (0,63 MB), +93.696 bytes (+16,4 %) respecto de los 570.880 bytes de la v1.3.0 por el icono multi-resolución definitivo (generado desde `Nuevo icono.jpeg`), el manifiesto, los recursos de versión y el código de rutas instalado/portable. Instalador de prueba `dist\Omowser-Setup-1.4.0.exe`: 2.502.185 bytes (~2,39 MiB), SHA-256 `a6d5b04e5a079ac00734d3bd788dffc39ca6eced23a373c67df4c85adba68071`.
+- **Tests y verificación:** 45/45 tests en verde (incluye los tests de rutas instalado/portable), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release` y `scripts/build-installer.ps1` en verde. Prueba manual del usuario confirmada; versión cerrada con el tag `v1.4.0`.
+
 ## Observaciones
 
 - La etapa 2 no incrementó el consumo de forma medible: las diferencias están dentro de la variación normal entre corridas (caché de WebView2, red y carga del sistema).
@@ -338,4 +359,7 @@ Este archivo registra el consumo de recursos del PC al finalizar cada etapa del 
 - **Versión 1.3.0:** la ayuda es DOM dentro del WebView activo: con el cartel abierto no cambian los procesos (7) ni el proceso propio `omowser` (~20 MB / 3,3 MB); el aumento de Working Set (+14,8 MB) y Private Bytes (+30,2 MB) corresponde al shadow root con la tarjeta de secciones y al desenfoque del fondo del WebView2, y el CPU sigue por debajo del 0,1 % del total.
 - **Versión 1.3.0:** el ejecutable release queda en 570.880 bytes (0,54 MB), +13.312 bytes (+2,4 %) respecto de la v1.2.0.
 - **Versión 1.3.0:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (41/41) y `cargo build --release` en verde. Verificación manual realizada por el usuario; versión cerrada con el tag `v1.3.0`.
+- **Versión 1.4.0:** el consumo en ejecución no cambia de forma medible respecto de la v1.3.0 (335,3 MB Working Set / 154,0 MB Private Bytes / 7 procesos / 0,01 % CPU total, proceso `omowser` en 20,3 MB / 3,4 MB): el icono, el manifiesto y el AUMID no agregan procesos ni WebViews, y el costo se limita a tamaño en disco.
+- **Versión 1.4.0:** el ejecutable release queda en 664.576 bytes (0,63 MB), +93.696 bytes (+16,4 %) respecto de la v1.3.0; el instalador Inno Setup 6 queda en 2.502.185 bytes (~2,39 MiB) e incluye solo `omowser.exe` y la marca `installed.marker` (el WebView2 Runtime no se empaqueta). El icono definitivo se generó recortando el logo de `Nuevo icono.jpeg` y conserva la estructura ICO de 16/32/48 px en DIB y 256 px en PNG.
+- **Versión 1.4.0:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (45/45) y `cargo build --release` en verde; prueba manual del usuario confirmada (instalación, accesos directos, `Win+R`, reinstalación y desinstalación); versión cerrada con el tag `v1.4.0`.
 - **Fin de la hoja de ruta:** todas las etapas están implementadas; las próximas secciones, si las hay, se agregan a este archivo con el mismo formato.
